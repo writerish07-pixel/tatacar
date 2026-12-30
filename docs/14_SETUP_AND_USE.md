@@ -17,6 +17,19 @@
 4. Run `npm run db:deploy`, then `npm run db:seed` **without** `SEED_DEMO`. This makes one login: `OWNER_01`.
 5. Start with `npm run start:prod`, behind HTTPS. Run one copy of the server; more than one is not supported yet.
 
+### On Railway
+
+`railway.json` and the `Dockerfile` do the building, database updates and first login. Railway only needs:
+
+1. In the same project, **Create → Database → PostgreSQL**. Turn on its backups.
+2. In the app service, **Variables**:
+   - `DATABASE_URL` = `${{Postgres.DATABASE_URL}}` (use the name of your database service)
+   - `JWT_SECRET` and `JWT_REFRESH_SECRET`: two different random texts of 32 characters or more
+   - `SEED_PASSWORD`: password for the first login, 10 characters or more
+3. In the app service, **Settings**: the root directory is empty, and the branch is `main`.
+4. Deploy. If a setting is missing, the deploy log says which one.
+5. Sign in as `OWNER_01`, change the password, then delete `SEED_PASSWORD`.
+
 ## 2. First day (owner or GM)
 
 1. Sign in as `OWNER_01`. Change the password: press your name at the top.
