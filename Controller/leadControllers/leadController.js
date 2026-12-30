@@ -1,4 +1,5 @@
 import Lead from '../../models/Lead.js';
+import ownRecords from '../../mixins/ownRecords.js';
 
 export const createLead = async (req, res) => {
   try {
@@ -31,7 +32,7 @@ export const getLeads = async (req, res) => {
 
 export const getLead = async (req, res) => {
   try {
-    const lead = await Lead.findById(req.params.id).populate('assignedTo', 'username userId');
+    const lead = await Lead.findOne({ _id: req.params.id, ...ownRecords(req.user, 'assignedTo') }).populate('assignedTo', 'username userId');
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
     res.json({ data: lead });
   } catch (error) {
@@ -42,7 +43,7 @@ export const getLead = async (req, res) => {
 export const updateLeadStatus = async (req, res) => {
   try {
     const { status, note } = req.body;
-    const lead = await Lead.findById(req.params.id);
+    const lead = await Lead.findOne({ _id: req.params.id, ...ownRecords(req.user, 'assignedTo') });
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
     lead.status = status;
     lead.updatedAt = new Date();
@@ -59,7 +60,7 @@ export const updateLeadStatus = async (req, res) => {
 export const addActivity = async (req, res) => {
   try {
     const { type, note } = req.body;
-    const lead = await Lead.findById(req.params.id);
+    const lead = await Lead.findOne({ _id: req.params.id, ...ownRecords(req.user, 'assignedTo') });
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
     lead.activities.push({ type, note, createdBy: req.user.userId });
     lead.updatedAt = new Date();
@@ -73,10 +74,10 @@ export const addActivity = async (req, res) => {
 export const updateFollowUp = async (req, res) => {
   try {
     const { followUpDate } = req.body;
-    const lead = await Lead.findByIdAndUpdate(
-      req.params.id,
+    const lead = await Lead.findOneAndUpdate(
+      { _id: req.params.id, ...ownRecords(req.user, 'assignedTo') },
       { followUpDate, updatedAt: new Date() },
-      { new: true }
+      { returnDocument: 'after', runValidators: true }
     );
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
     res.json({ message: 'Follow-up date updated', data: lead });

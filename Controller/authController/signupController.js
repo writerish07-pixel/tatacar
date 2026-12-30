@@ -1,5 +1,4 @@
 import User from '../../models/User.js';
-import { generateTokens } from '../../middleware/auth.js';
 
 const signupController = async (req, res) => {
   try {
@@ -11,12 +10,10 @@ const signupController = async (req, res) => {
     if (role && !validRoles.includes(role)) return res.status(400).json({ message: 'Invalid role. Must be either admin or sales' });
     const newUser = new User({ userId, username, password, role: role || 'sales' });
     await newUser.save();
-    const tokens = await generateTokens(newUser);
     res.status(201).json({
       message: 'User created successfully',
       data: {
-        user: { id: newUser._id, userId: newUser.userId, username: newUser.username, role: newUser.role },
-        auth: { accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, tokenType: 'Bearer' }
+        user: { id: newUser._id, userId: newUser.userId, username: newUser.username, role: newUser.role }
       }
     });
   } catch (error) { res.status(500).json({ message: 'Error creating user', error: error.message }); }

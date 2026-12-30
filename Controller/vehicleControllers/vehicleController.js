@@ -45,7 +45,7 @@ export const updateVehicleStatus = async (req, res) => {
     const vehicle = await Vehicle.findByIdAndUpdate(
       req.params.id,
       { status, updatedAt: new Date() },
-      { new: true }
+      { returnDocument: 'after', runValidators: true }
     );
     if (!vehicle) return res.status(404).json({ message: 'Vehicle not found' });
     res.json({ message: 'Vehicle status updated', data: vehicle });

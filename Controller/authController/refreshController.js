@@ -5,7 +5,8 @@ import Token from "../../models/Token.js";
 const refreshController = async (req, res) => {
   try {
     const { refreshToken } = req.body;
-    if (!refreshToken) return res.status(400).json({ message: 'Refresh token is required' });
+    // Must be a string: an object such as {"$ne": null} would match any stored session.
+    if (!refreshToken || typeof refreshToken !== 'string') return res.status(400).json({ message: 'Refresh token is required' });
     const tokenDoc = await verifyRefreshToken(refreshToken);
     const user = await User.findById(tokenDoc.userId);
     if (!user) return res.status(401).json({ message: 'User not found' });

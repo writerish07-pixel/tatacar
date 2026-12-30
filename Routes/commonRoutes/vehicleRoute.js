@@ -1,6 +1,6 @@
 import express from 'express';
-import { authenticateJWT, checkRole } from '../../middleware/auth.js';
-import { apiLimiter, writeLimiter } from '../../middleware/rateLimiter.js';
+import { checkRole } from '../../middleware/auth.js';
+import { writeLimiter } from '../../middleware/rateLimiter.js';
 import paginationMiddleware from '../../middleware/pagination.js';
 import {
   createVehicle, getVehicles, getVehicle,
@@ -8,9 +8,6 @@ import {
 } from '../../Controller/vehicleControllers/vehicleController.js';
 
 const vehicleRoute = express.Router();
-
-vehicleRoute.use(apiLimiter);
-vehicleRoute.use(authenticateJWT);
 
 vehicleRoute.get('/vehicles/available', getAvailableVehicles);
 vehicleRoute.get('/vehicles', paginationMiddleware, getVehicles);
