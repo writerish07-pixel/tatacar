@@ -1,0 +1,227 @@
+import { ConflictException, Injectable, Logger, NotFoundException, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+import type { AuthenticatedUser } from '../common/types';
+import { bookingScope, leadScope } from './access';
+import { BookingsService } from './bookings.service';
+import type { CustomerCheckDto, RangeDto } from './dto';
+import { LeadsService } from './leads.service';
+import { SettingsService } from './settings.service';
+import { STEP_BY_CODE } from './steps.engine';
+import { SYSTEM, type Work, WorkService } from './work.service';
+
+const DAY = 86400000;
+const EVERY = 5 * 60000;
+
+/** Customer checks, late-work reminders and reports. */
+@Injectable()
+export class ControlService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(ControlService.name);
+  private timer?: NodeJS.Timeout;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly work: WorkService,
+    private readonly settings: SettingsService,
+    private readonly bookings: BookingsService,
+    private readonly leads: LeadsService,
+  ) {}
+
+  onModuleInit(): void {
+    if (process.env.DISABLE_REMINDERS === '1') return;
+    this.timer = setInterval(() => {
+      this.sweep().catch((err: unknown) => this.logger.error('Reminder run failed', err instanceof Error ? err.stack : String(err)));
+    }, EVERY);
+  }
+  onModuleDestroy(): void {
+    clearInterval(this.timer);
+  }
+
+  // ───────────── "Have you booked?" checks ─────────────
+
+  /** Open customers, and recently lost ones: the two places a hidden booking can sit. */
+  private async dueWhere(tx: Prisma.TransactionClient): Promise<Prisma.LeadWhereInput> {
+    const { customerCheckDays } = await this.settings.get(tx);
+    const before = new Date(Date.now() - customerCheckDays * DAY);
+    return {
+      claimedAt: null,
+      createdAt: { lte: before },
+      AND: [
+        { OR: [{ lastCheckedAt: null }, { lastCheckedAt: { lte: before } }] },
+        {
+          OR: [
+            { stage: { in: ['CONTACTED', 'TEST_DRIVEN', 'QUOTED'] } },
+            { stage: 'LOST', lastCheckedAt: null, updatedAt: { gte: new Date(Date.now() - 90 * DAY) }, bookings: { none: {} } },
+          ],
+        },
+      ],
+    };
+  }
+
+  async checks() {
+    const select = {
+      id: true, number: true, name: true, mobile: true, model: true, stage: true, createdAt: true, lastCheckedAt: true, claimedAt: true, claimNote: true,
+      assignedTo: { select: { name: true } },
+    } satisfies Prisma.LeadSelect;
+    const [due, claims] = await Promise.all([
+      this.prisma.lead.findMany({ where: await this.dueWhere(this.prisma), orderBy: { createdAt: 'asc' }, take: 100, select }),
+      this.prisma.lead.findMany({ where: { claimedAt: { not: null }, claimClosedAt: null }, orderBy: { claimedAt: 'asc' }, select }),
+    ]);
+    return { due, claims };
+  }
+
+  async recordCheck(user: AuthenticatedUser, leadId: string, dto: CustomerCheckDto) {
+    return this.work.run(user, async (w) => {
+      await w.tx.$queryRaw`SELECT id FROM leads WHERE id = ${leadId} FOR UPDATE`;
+      const lead = await w.tx.lead.findUnique({ where: { id: leadId }, include: { assignedTo: true, bookings: { where: { status: { not: 'CANCELLED' } } } } });
+      if (!lead) throw new NotFoundException('Enquiry not found');
+      const claim = dto.outcome === 'BOOKED_WITH_US' && lead.bookings.length === 0;
+      await w.tx.lead.update({ where: { id: leadId }, data: { lastCheckedAt: new Date(), ...(claim ? { claimedAt: new Date(), claimNote: dto.note ?? null, claimClosedAt: null } : {}) } });
+      await w.leadLog(leadId, 'CUSTOMER_CHECK', [dto.outcome.toLowerCase().replaceAll('_', ' '), dto.note].filter(Boolean).join('. '));
+      await w.record('customer.checked', 'lead', leadId, { outcome: dto.outcome });
+      if (claim) {
+        // The salesperson and their team leader are deliberately not told.
+        const people = await w.usersWithRole(['GM', 'OWNER', 'ACCOUNTS_MANAGER']);
+        await w.assign(people.map((p) => p.id), {
+          type: 'HIDDEN_BOOKING',
+          title: `Customer says booked, no booking found: ${lead.name}`,
+          description: `Salesperson ${lead.assignedTo.name}. ${dto.note ?? ''}`.trim(),
+          entityType: 'check', entityId: leadId, priority: 'URGENT',
+        });
+      }
+      if ((await w.tx.lead.count({ where: await this.dueWhere(w.tx) })) === 0) await w.finish('CUSTOMER_CHECKS', 'checks');
+      return { id: leadId, claim };
+    });
+  }
+
+  async closeClaim(user: AuthenticatedUser, leadId: string, note: string) {
+    return this.work.run(user, async (w) => {
+      const done = await w.tx.lead.updateMany({ where: { id: leadId, claimedAt: { not: null }, claimClosedAt: null }, data: { claimClosedAt: new Date() } });
+      if (done.count === 0) throw new ConflictException('This is already closed');
+      await w.finish('HIDDEN_BOOKING', leadId);
+      await w.leadLog(leadId, 'CUSTOMER_CHECK', `Closed. ${note}`);
+      await w.record('customer.claim_closed', 'lead', leadId, {}, note);
+      return { id: leadId };
+    });
+  }
+
+  // ───────────── Late work ─────────────
+
+  async sweep(): Promise<void> {
+    const settings = await this.settings.get();
+    await this.work.run(SYSTEM, async (w) => {
+      const [{ free }] = await w.tx.$queryRaw<Array<{ free: boolean }>>`SELECT pg_try_advisory_xact_lock(7003) AS free`;
+      if (!free) return;
+      await this.bookings.allotWaiting(w);
+      await this.leads.releaseWaitingDrives(w);
+      await this.lateLeads(w);
+      await this.lateSteps(w, settings.stepReminderHours);
+      const due = await w.tx.lead.count({ where: await this.dueWhere(w.tx) });
+      if (due > 0) {
+        const crm = await w.usersWithRole(['CRM_EXEC']);
+        await w.assign(crm.map((c) => c.id), { type: 'CUSTOMER_CHECKS', title: 'Ask customers if they have booked', description: `${due} to call`, entityType: 'checks', entityId: 'checks' });
+      }
+    });
+  }
+
+  private async lateLeads(w: Work): Promise<void> {
+    const now = Date.now();
+    const late = await w.tx.lead.findMany({
+      where: {
+        stage: { notIn: ['BOOKED', 'DELIVERED', 'LOST'] }, escalatedAt: null,
+        OR: [{ firstContactAt: null, nextFollowUpAt: { lt: new Date(now) } }, { nextFollowUpAt: { lt: new Date(now - DAY) } }],
+      },
+      include: { assignedTo: true },
+      take: 200,
+    });
+    for (const lead of late) {
+      const title = lead.firstContactAt ? `Follow-up missed: ${lead.name}` : `Nobody has met ${lead.name}`;
+      await w.notify([lead.assignedToId, ...(await this.leads.bosses(w, lead))], 'ALERT', title, `With ${lead.assignedTo.name}`, 'lead', lead.id);
+      await w.tx.lead.update({ where: { id: lead.id }, data: { escalatedAt: new Date() } });
+    }
+  }
+
+  private async lateSteps(w: Work, hours: number): Promise<void> {
+    const late = await w.tx.bookingStep.findMany({
+      where: { status: 'READY', escalatedAt: null, readyAt: { lt: new Date(Date.now() - hours * 3600000) }, code: { notIn: ['ALLOTMENT', 'FEEDBACK'] }, booking: { status: 'ACTIVE', cancelAskedAt: null } },
+      include: { booking: { include: { lead: true } } },
+      take: 200,
+    });
+    for (const s of late) {
+      const def = STEP_BY_CODE.get(s.code)!;
+      const desk = def.roles[0] === 'SALES' ? [s.booking.salesId] : (await w.usersWithRole([def.roles[0]], s.booking.lead.branchId)).map((u) => u.id);
+      const gm = (await w.usersWithRole(['GM'])).map((g) => g.id);
+      await w.notify([...desk, ...gm], 'ALERT', `Late: ${def.label}, booking ${s.booking.number}`, `${s.booking.lead.name} has waited more than ${hours} hours`, 'booking', s.bookingId);
+      await w.tx.bookingStep.update({ where: { id: s.id }, data: { escalatedAt: new Date() } });
+    }
+  }
+
+  // ───────────── Reports ─────────────
+
+  /** Follows the enquiries that arrived in the period, whatever happened to them later. */
+  async report(user: AuthenticatedUser, range: RangeDto) {
+    const from = new Date(`${range.from.slice(0, 10)}T00:00:00+05:30`);
+    const to = new Date(new Date(`${range.to.slice(0, 10)}T00:00:00+05:30`).getTime() + DAY);
+    const [rows, active, verified, stock] = await Promise.all([
+      this.prisma.lead.findMany({
+        where: { AND: [leadScope(user), { createdAt: { gte: from, lt: to } }] },
+        select: {
+          source: true, model: true, stage: true, createdAt: true, firstContactAt: true, assignedTo: { select: { name: true } },
+          testDrives: { where: { status: 'DONE' }, select: { id: true }, take: 1 },
+          quotations: { select: { id: true }, take: 1 },
+          bookings: { select: { status: true } },
+        },
+      }),
+      this.prisma.booking.findMany({ where: { AND: [bookingScope(user), { status: 'ACTIVE' }] }, select: { unitId: true, steps: { where: { status: 'READY' }, select: { code: true, readyAt: true } } } }),
+      this.prisma.payment.aggregate({ where: { status: 'VERIFIED', decidedAt: { gte: from, lt: to }, booking: bookingScope(user) }, _sum: { amount: true } }),
+      this.prisma.inventoryUnit.findMany({ where: { status: 'AVAILABLE' }, select: { stockDate: true } }),
+    ]);
+
+    type Row = (typeof rows)[number];
+    const flags = (r: Row) => {
+      const live = r.bookings.some((b) => b.status !== 'CANCELLED');
+      return {
+        enquiries: 1, met: +(r.firstContactAt !== null), drives: +(r.testDrives.length > 0), quoted: +(r.quotations.length > 0),
+        booked: +live, delivered: +(r.stage === 'DELIVERED'), lost: +(r.stage === 'LOST'), quotedAndBooked: +(r.quotations.length > 0 && live), drivenAndBooked: +(r.testDrives.length > 0 && live),
+      };
+    };
+    type Counts = ReturnType<typeof flags>;
+    const group = (key: (r: Row) => string): Array<Counts & { name: string }> => {
+      const map = new Map<string, Counts & { name: string }>();
+      for (const r of rows) {
+        const f = flags(r);
+        const at = map.get(key(r));
+        if (!at) map.set(key(r), { name: key(r), ...f });
+        else for (const k of Object.keys(f) as Array<keyof Counts>) at[k] += f[k];
+      }
+      return [...map.values()].sort((a, b) => b.enquiries - a.enquiries);
+    };
+    const waits = rows.filter((r) => r.firstContactAt).map((r) => (r.firstContactAt!.getTime() - r.createdAt.getTime()) / 60000).sort((a, b) => a - b);
+    const queue = new Map<string, { name: string; count: number; oldestHours: number }>();
+    for (const step of active.flatMap((b) => b.steps)) {
+      const name = STEP_BY_CODE.get(step.code)?.label ?? step.code;
+      const at = queue.get(name) ?? { name, count: 0, oldestHours: 0 };
+      at.count += 1;
+      at.oldestHours = Math.max(at.oldestHours, step.readyAt ? Math.floor((Date.now() - step.readyAt.getTime()) / 3600000) : 0);
+      queue.set(name, at);
+    }
+    const age = (d: Date) => Math.floor((Date.now() - d.getTime()) / DAY);
+    return {
+      total: group(() => 'All')[0] ?? null,
+      bySales: group((r) => r.assignedTo.name),
+      bySource: group((r) => r.source),
+      byModel: group((r) => r.model),
+      medianFirstContactMinutes: waits.length ? Math.round(waits[Math.floor(waits.length / 2)]) : null,
+      moneyVerified: Number(verified._sum.amount ?? 0),
+      activeBookings: active.length,
+      waitingForCar: active.filter((b) => !b.unitId).length,
+      queue: [...queue.values()].sort((a, b) => b.oldestHours - a.oldestHours),
+      stockAge: [
+        { name: '0 to 30 days', count: stock.filter((s) => age(s.stockDate) <= 30).length },
+        { name: '31 to 60 days', count: stock.filter((s) => age(s.stockDate) > 30 && age(s.stockDate) <= 60).length },
+        { name: '61 to 90 days', count: stock.filter((s) => age(s.stockDate) > 60 && age(s.stockDate) <= 90).length },
+        { name: 'Over 90 days', count: stock.filter((s) => age(s.stockDate) > 90).length },
+      ],
+    };
+  }
+}

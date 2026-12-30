@@ -1,0 +1,656 @@
+// AKAR DOS — Prisma schema.
+// Milestone 1 (Foundation) scope: identity, RBAC, permissions, audit, domain
+// events, tasks (My Work), notifications, config. Domain tables (leads,
+// inventory, quotations, bookings, NOC, etc.) are added in later milestones
+// via incremental migrations — per the milestone-gated plan (docs/02 §2).
+//
+// Conventions (docs/07 §4): DB columns snake_case via @map, Prisma fields
+// camelCase, enums UPPER_SNAKE. Prisma 7 runs Rust-free with the pg driver
+// adapter (see src/prisma/prisma.service.ts).
+
+generator client {
+  provider     = "prisma-client-js"
+  engineType   = "client"
+  output       = "../node_modules/.prisma/client"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+  // Prisma 7: the connection URL lives in prisma.config.ts (datasource.url for
+  // the schema engine) and is passed to PrismaClient via the pg driver adapter.
+}
+
+// ─────────────────────────── Enums (foundation subset) ───────────────────────────
+
+enum UserRole {
+  OWNER
+  GM
+  EV_MANAGER
+  PV_MANAGER
+  TL
+  SALES
+  RECEPTION
+  FINANCE_MANAGER
+  CASHIER_MANAGER
+  ACCOUNTS_MANAGER
+  ACCESSORIES_MANAGER
+  PDI_MANAGER
+  TD_COORDINATOR
+  INSURANCE_EXEC
+  RTO_EXEC
+  CRM_EXEC
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum VehicleType {
+  EV
+  PV
+  ICE
+  ALL
+}
+
+enum TaskStatus {
+  OPEN
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum TaskPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+enum NotificationType {
+  TASK
+  APPROVAL
+  INFO
+  ALERT
+  ESCALATION
+}
+
+enum NotificationStatus {
+  UNREAD
+  READ
+  ACTIONED
+  EXPIRED
+}
+
+enum NotificationPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+// ─────────────────────────── Organization & identity ───────────────────────────
+
+model Organization {
+  id        String   @id @default(uuid())
+  name      String
+  gstin     String?
+  address   String?
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  branches Branch[]
+
+  @@map("organizations")
+}
+
+model Branch {
+  id             String   @id @default(uuid())
+  organizationId String   @map("organization_id")
+  name           String
+  code           String   @unique
+  address        String?
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  departments  Department[]
+  users        User[]
+
+  @@map("branches")
+}
+
+model Department {
+  id        String   @id @default(uuid())
+  branchId  String   @map("branch_id")
+  name      String
+  code      String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  branch Branch @relation(fields: [branchId], references: [id])
+
+  @@unique([branchId, code])
+  @@map("departments")
+}
+
+model User {
+  id             String      @id @default(uuid())
+  salesTeamId    String      @unique @map("sales_team_id") // login id e.g. GM_01
+  passwordHash   String      @map("password_hash")
+  name           String
+  email          String?     @unique
+  role           UserRole
+  branchId       String?     @map("branch_id")
+  vehicleType    VehicleType @default(ALL) @map("vehicle_type")
+  teamId         String?     @map("team_id")
+  teamLeaderId   String?     @map("team_leader_id")
+  managerId      String?     @map("manager_id")
+  hierarchyLevel Int         @default(5) @map("hierarchy_level")
+  discountCap    Decimal?    @map("discount_cap") @db.Decimal(12, 2)
+  status         UserStatus  @default(ACTIVE)
+  createdAt      DateTime    @default(now()) @map("created_at")
+  updatedAt      DateTime    @updatedAt @map("updated_at")
+
+  branch        Branch?        @relation(fields: [branchId], references: [id])
+  teamLeader    User?          @relation("TeamLeader", fields: [teamLeaderId], references: [id])
+  teamMembers   User[]         @relation("TeamLeader")
+  manager       User?          @relation("Manager", fields: [managerId], references: [id])
+  reports       User[]         @relation("Manager")
+  sessions      UserSession[]
+  tasks         Task[]
+  notifications Notification[]
+  leads         Lead[]
+  bookings      Booking[]
+
+  @@index([role])
+  @@index([status])
+  @@map("users")
+}
+
+model UserSession {
+  id               String    @id @default(uuid())
+  userId           String    @map("user_id")
+  refreshTokenHash String    @map("refresh_token_hash")
+  userAgent        String?   @map("user_agent")
+  ipAddress        String?   @map("ip_address")
+  expiresAt        DateTime  @map("expires_at")
+  revokedAt        DateTime? @map("revoked_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([refreshTokenHash])
+  @@map("user_sessions")
+}
+
+// ─────────────────────────── RBAC: permission matrix ───────────────────────────
+// Resource/action permissions per role with a visibility scope. The static
+// action authorization (ACTION_ROLES, docs/04 §3) lives in code
+// (common/action-policy.ts); this table holds resource-level RBAC the
+// Permission Engine resolves on top of it.
+
+model Permission {
+  id        String   @id @default(uuid())
+  role      UserRole
+  resource  String
+  action    String // CREATE | READ | UPDATE | DELETE | APPROVE
+  scope     String   @default("NONE") // ALL | BRANCH | TEAM | OWN | NONE
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([role, resource, action])
+  @@index([role])
+  @@map("permissions")
+}
+
+// ─────────────────────────── Audit & domain events ───────────────────────────
+// Both are append-only (docs/07 §4). No update/delete service methods exist.
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  entityType String   @map("entity_type")
+  entityId   String?  @map("entity_id")
+  event      String
+  actorId    String?  @map("actor_id")
+  oldValue   Json?    @map("old_value")
+  newValue   Json?    @map("new_value")
+  reason     String?
+  ipAddress  String?  @map("ip_address")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([entityType, entityId])
+  @@index([actorId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+model DomainEvent {
+  id          String   @id @default(uuid())
+  eventType   String   @map("event_type")
+  aggregate   String
+  aggregateId String?  @map("aggregate_id")
+  payload     Json
+  actorId     String?  @map("actor_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([eventType])
+  @@index([aggregate, aggregateId])
+  @@index([createdAt])
+  @@map("domain_events")
+}
+
+// ─────────────────────────── Tasks (My Work) ───────────────────────────
+
+model Task {
+  id           String       @id @default(uuid())
+  title        String
+  description  String?
+  type         String
+  status       TaskStatus   @default(OPEN)
+  priority     TaskPriority @default(NORMAL)
+  assignedToId String       @map("assigned_to_id")
+  entityType   String?      @map("entity_type")
+  entityId     String?      @map("entity_id")
+  actionType   String?      @map("action_type")
+  dueAt        DateTime?    @map("due_at")
+  completedAt  DateTime?    @map("completed_at")
+  createdById  String?      @map("created_by_id")
+  createdAt    DateTime     @default(now()) @map("created_at")
+  updatedAt    DateTime     @updatedAt @map("updated_at")
+
+  assignedTo User @relation(fields: [assignedToId], references: [id])
+
+  @@index([assignedToId, status])
+  @@index([dueAt])
+  @@index([entityId, type, status])
+  @@map("tasks")
+}
+
+// ─────────────────────────── Notifications ───────────────────────────
+
+model Notification {
+  id           String               @id @default(uuid())
+  targetUserId String               @map("target_user_id")
+  type         NotificationType
+  title        String
+  message      String
+  entityType   String?              @map("entity_type")
+  entityId     String?              @map("entity_id")
+  priority     NotificationPriority @default(NORMAL)
+  status       NotificationStatus   @default(UNREAD)
+  actionsJson  Json?                @map("actions_json")
+  readAt       DateTime?            @map("read_at")
+  createdAt    DateTime             @default(now()) @map("created_at")
+
+  targetUser User @relation(fields: [targetUserId], references: [id])
+
+  @@index([targetUserId, status])
+  @@map("notifications")
+}
+
+// ─────────────────────────── Config settings ───────────────────────────
+
+model ConfigSetting {
+  id        String   @id @default(uuid())
+  key       String   @unique
+  value     Json
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("config_settings")
+}
+
+// ─────────────────────────── Showroom: catalogue and stock ───────────────────────────
+
+enum UnitStatus {
+  AVAILABLE
+  ALLOCATED
+  DELIVERED
+  DEMO
+  TRANSIT
+  BLOCKED
+}
+
+enum LeadStage {
+  NEW
+  CONTACTED
+  TEST_DRIVEN
+  QUOTED
+  BOOKED
+  DELIVERED
+  LOST
+}
+
+enum LeadGrade {
+  HOT
+  WARM
+  COLD
+}
+
+enum TestDriveStatus {
+  REQUESTED
+  WAITLISTED
+  SCHEDULED
+  OUT
+  DONE
+  CANCELLED
+}
+
+enum QuotationStatus {
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  SUPERSEDED
+}
+
+enum PurchaseMode {
+  OWN_FUNDS
+  LOAN
+}
+
+enum BookingStatus {
+  ACTIVE
+  DELIVERED
+  CANCELLED
+}
+
+enum StepStatus {
+  LOCKED
+  READY
+  DONE
+  SKIPPED
+}
+
+enum PaymentMode {
+  CASH
+  UPI
+  CARD
+  BANK
+  CHEQUE
+  LOAN
+  EXCHANGE
+}
+
+enum PaymentStatus {
+  RECEIVED
+  VERIFIED
+  REJECTED
+}
+
+/// One row per sellable variant and model year. `lines` holds scheme discounts
+/// and on-road charges exactly as the dealer names them.
+model PriceListItem {
+  id          String      @id @default(uuid())
+  vehicleType VehicleType @map("vehicle_type")
+  model       String
+  fuel        String
+  variant     String
+  modelYear   Int         @map("model_year")
+  exShowroom  Decimal     @map("ex_showroom") @db.Decimal(12, 2)
+  lines       Json        @default("[]")
+  active      Boolean     @default(true)
+  updatedAt   DateTime    @updatedAt @map("updated_at")
+
+  @@unique([model, fuel, variant, modelYear])
+  @@map("price_list")
+}
+
+model InventoryUnit {
+  id          String      @id @default(uuid())
+  vin         String      @unique
+  vehicleType VehicleType @map("vehicle_type")
+  model       String
+  fuel        String
+  variant     String
+  colour      String
+  modelYear   Int         @map("model_year")
+  stockDate   DateTime    @map("stock_date") @db.Date
+  location    String?
+  keyNumber   String?     @map("key_number")
+  status      UnitStatus  @default(AVAILABLE)
+  createdAt   DateTime    @default(now()) @map("created_at")
+  updatedAt   DateTime    @updatedAt @map("updated_at")
+
+  booking    Booking?
+  testDrives TestDrive[]
+
+  @@index([status, model, fuel, variant, colour, stockDate])
+  @@map("inventory_units")
+}
+
+model Accessory {
+  id     String  @id @default(uuid())
+  name   String
+  model  String  @default("ALL")
+  price  Decimal @db.Decimal(12, 2)
+  active Boolean @default(true)
+
+  @@unique([name, model])
+  @@map("accessories")
+}
+
+// ─────────────────────────── Showroom: enquiry to quotation ───────────────────────────
+
+model Lead {
+  id             String        @id @default(uuid())
+  number         Int           @unique @default(autoincrement())
+  name           String
+  mobile         String
+  altMobile      String?       @map("alt_mobile")
+  email          String?
+  address        String?
+  source         String
+  vehicleType    VehicleType   @map("vehicle_type")
+  model          String
+  fuel           String
+  variant        String?
+  colour         String?
+  purchaseMode   PurchaseMode? @map("purchase_mode")
+  expectedDate   DateTime?     @map("expected_date") @db.Date
+  oldCar         String?       @map("old_car")
+  grade          LeadGrade     @default(WARM)
+  stage          LeadStage     @default(NEW)
+  consent        Boolean       @default(false)
+  assignedToId   String        @map("assigned_to_id")
+  createdById    String        @map("created_by_id")
+  branchId       String?       @map("branch_id")
+  firstContactAt DateTime?     @map("first_contact_at")
+  nextFollowUpAt DateTime?     @map("next_follow_up_at")
+  escalatedAt    DateTime?     @map("escalated_at")
+  lostReason     String?       @map("lost_reason")
+  lostTo         String?       @map("lost_to")
+  /// Set when a customer says they booked but no booking exists.
+  claimedAt      DateTime?     @map("claimed_at")
+  claimNote      String?       @map("claim_note")
+  claimClosedAt  DateTime?     @map("claim_closed_at")
+  lastCheckedAt  DateTime?     @map("last_checked_at")
+  createdAt      DateTime      @default(now()) @map("created_at")
+  updatedAt      DateTime      @updatedAt @map("updated_at")
+
+  assignedTo User           @relation(fields: [assignedToId], references: [id])
+  activities LeadActivity[]
+  testDrives TestDrive[]
+  quotations Quotation[]
+  bookings   Booking[]
+
+  @@index([mobile])
+  @@index([assignedToId, stage])
+  @@index([stage, nextFollowUpAt])
+  @@index([createdAt])
+  @@map("leads")
+}
+
+model LeadActivity {
+  id        String   @id @default(uuid())
+  leadId    String   @map("lead_id")
+  type      String
+  note      String?
+  actorId   String?  @map("actor_id")
+  actorName String   @map("actor_name")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  lead Lead @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([leadId, createdAt])
+  @@map("lead_activities")
+}
+
+model TestDrive {
+  id            String          @id @default(uuid())
+  leadId        String          @map("lead_id")
+  model         String
+  fuel          String
+  status        TestDriveStatus @default(REQUESTED)
+  preferredAt   DateTime?       @map("preferred_at")
+  scheduledAt   DateTime?       @map("scheduled_at")
+  unitId        String?         @map("unit_id")
+  licenceNo     String?         @map("licence_no")
+  kmOut         Int?            @map("km_out")
+  kmIn          Int?            @map("km_in")
+  outAt         DateTime?       @map("out_at")
+  inAt          DateTime?       @map("in_at")
+  feedback      String?
+  requestedById String          @map("requested_by_id")
+  createdAt     DateTime        @default(now()) @map("created_at")
+  updatedAt     DateTime        @updatedAt @map("updated_at")
+
+  lead Lead           @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  unit InventoryUnit? @relation(fields: [unitId], references: [id])
+
+  @@index([status, scheduledAt])
+  @@map("test_drives")
+}
+
+model Quotation {
+  id                 String          @id @default(uuid())
+  number             Int             @unique @default(autoincrement())
+  leadId             String          @map("lead_id")
+  version            Int
+  model              String
+  fuel               String
+  variant            String
+  colour             String
+  modelYear          Int             @map("model_year")
+  exShowroom         Decimal         @map("ex_showroom") @db.Decimal(12, 2)
+  breakdown          Json
+  additionalDiscount Decimal         @default(0) @map("additional_discount") @db.Decimal(12, 2)
+  accessoryTotal     Decimal         @default(0) @map("accessory_total") @db.Decimal(12, 2)
+  total              Decimal         @db.Decimal(12, 2)
+  status             QuotationStatus
+  validUntil         DateTime        @map("valid_until") @db.Date
+  createdById        String          @map("created_by_id")
+  createdByName      String          @map("created_by_name")
+  decidedByName      String?         @map("decided_by_name")
+  decisionNote       String?         @map("decision_note")
+  createdAt          DateTime        @default(now()) @map("created_at")
+
+  lead     Lead      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  bookings Booking[]
+
+  @@unique([leadId, version])
+  @@index([status])
+  @@map("quotations")
+}
+
+// ─────────────────────────── Showroom: booking to delivery ───────────────────────────
+
+model Booking {
+  id             String        @id @default(uuid())
+  number         Int           @unique @default(autoincrement())
+  leadId         String        @map("lead_id")
+  quotationId    String        @map("quotation_id")
+  salesId        String        @map("sales_id")
+  model          String
+  fuel           String
+  variant        String
+  colour         String
+  modelYear      Int           @map("model_year")
+  purchaseMode   PurchaseMode  @map("purchase_mode")
+  status         BookingStatus @default(ACTIVE)
+  promisedDate   DateTime?     @map("promised_date") @db.Date
+  /// Quotation total without accessories; frozen at booking.
+  carTotal       Decimal       @map("car_total") @db.Decimal(12, 2)
+  accessoryTotal Decimal       @default(0) @map("accessory_total") @db.Decimal(12, 2)
+  accessories    Json          @default("[]")
+  unitId         String?       @unique @map("unit_id")
+  /// Place in the car queue: set when Accounts verifies the first payment.
+  queuedAt       DateTime?     @map("queued_at")
+  allocatedAt    DateTime?     @map("allocated_at")
+  cancelReason   String?       @map("cancel_reason")
+  cancelAskedAt  DateTime?     @map("cancel_asked_at")
+  cancelledAt    DateTime?     @map("cancelled_at")
+  refundDue      Decimal?      @map("refund_due") @db.Decimal(12, 2)
+  refundRef      String?       @map("refund_ref")
+  refundedAt     DateTime?     @map("refunded_at")
+  deliveredAt    DateTime?     @map("delivered_at")
+  createdAt      DateTime      @default(now()) @map("created_at")
+  updatedAt      DateTime      @updatedAt @map("updated_at")
+
+  lead      Lead           @relation(fields: [leadId], references: [id])
+  quotation Quotation      @relation(fields: [quotationId], references: [id])
+  sales     User           @relation(fields: [salesId], references: [id])
+  unit      InventoryUnit? @relation(fields: [unitId], references: [id])
+  steps     BookingStep[]
+  payments  Payment[]
+
+  @@index([status, queuedAt])
+  @@index([salesId])
+  @@map("bookings")
+}
+
+model BookingStep {
+  id          String     @id @default(uuid())
+  bookingId   String     @map("booking_id")
+  code        String
+  status      StepStatus @default(LOCKED)
+  data        Json       @default("{}")
+  readyAt     DateTime?  @map("ready_at")
+  escalatedAt DateTime?  @map("escalated_at")
+  doneAt      DateTime?  @map("done_at")
+  doneByName  String?    @map("done_by_name")
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@unique([bookingId, code])
+  @@index([status, readyAt])
+  @@map("booking_steps")
+}
+
+model Payment {
+  id             String        @id @default(uuid())
+  receiptNo      Int           @unique @default(autoincrement()) @map("receipt_no")
+  bookingId      String        @map("booking_id")
+  amount         Decimal       @db.Decimal(12, 2)
+  mode           PaymentMode
+  reference      String?
+  status         PaymentStatus @default(RECEIVED)
+  receivedById   String        @map("received_by_id")
+  receivedByName String        @map("received_by_name")
+  decidedByName  String?       @map("decided_by_name")
+  decidedAt      DateTime?     @map("decided_at")
+  rejectReason   String?       @map("reject_reason")
+  createdAt      DateTime      @default(now()) @map("created_at")
+
+  booking Booking @relation(fields: [bookingId], references: [id])
+
+  @@index([status])
+  @@map("payments")
+}
+
+/// Money seen in the bank that nobody has linked to a booking.
+model UnmatchedReceipt {
+  id           String      @id @default(uuid())
+  amount       Decimal     @db.Decimal(12, 2)
+  mode         PaymentMode
+  reference    String      @unique
+  payerName    String?     @map("payer_name")
+  mobile       String?
+  receivedOn   DateTime    @map("received_on") @db.Date
+  note         String?
+  resolvedAt   DateTime?   @map("resolved_at")
+  resolvedNote String?     @map("resolved_note")
+  createdAt    DateTime    @default(now()) @map("created_at")
+
+  @@index([resolvedAt])
+  @@map("unmatched_receipts")
+}
