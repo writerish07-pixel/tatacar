@@ -5,10 +5,25 @@
 | **Document ID** | AKAR-DOS-STATUS |
 | **Owner** | Principal Software Architect |
 | **Status** | Living — updated every milestone |
-| **Last Updated** | 2026-06-26 |
-| **Current Milestone** | **M1 — Foundation (COMPLETE)** |
+| **Last Updated** | 2026-12-30 |
+| **Current Milestone** | **Showroom flow, enquiry to delivery (built, not yet used by the dealership)** |
 
 > Tracks what is built vs pending against the plan in `02_FINAL_IMPLEMENTATION_PLAN.md`.
+
+## Showroom flow (2026-12-30)
+
+**Built:** enquiries and follow-ups, test drives with waiting list, quotations and discount approval, bookings, two-person payments, first-come car allotment, accessories, loan, inspection, invoice and policy numbers, registration, no-dues by every desk, gate pass, feedback, cancellation and refund, customer checks, unclaimed bank money, late-work alerts, Excel upload, reports, staff and settings.
+
+**Not built:**
+
+- Automatic WhatsApp (needs a business account and approved Meta templates). The app opens WhatsApp with the message ready; a person sends it.
+- Alerts on a phone while the app is closed.
+- Sending invoices to Tally, Vahan, insurers or the Tata dealer system. Their numbers are typed in.
+- Uploading photos or document scans.
+- Used-car valuation, sales incentives and targets.
+- More than one server copy, and separate stock or queues for each branch.
+
+This section replaces the plan in documents 02 and 04 where they differ. The older static action policy (`common/action-policy.ts`) is not used by the showroom flow; its roles are in `showroom.controller.ts` and `steps.engine.ts`.
 
 ## Milestone progress
 

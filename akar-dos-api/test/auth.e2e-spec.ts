@@ -12,7 +12,7 @@ const PASSWORD = process.env.SEED_PASSWORD ?? '';
  * envelope, JWT-protected routes, RBAC denial, audit-on-login, My Work,
  * refresh rotation, and health.
  */
-describe('AKAR DOS — M1 foundation (e2e)', () => {
+describe('AKAR DOS foundation (e2e)', () => {
   let app: INestApplication;
   let prisma: PrismaService;
   let httpServer: ReturnType<INestApplication['getHttpServer']>;

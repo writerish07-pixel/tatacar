@@ -1,107 +1,54 @@
-# AKAR DOS — Dealer Operating System
+# AKAR DOS: showroom app for a Tata dealership
 
-Work-centric operating system for AKAR Motors (Tata dealership, Jaipur). Runs the
-dealership from first walk-in to vehicle delivery. Every user lands on **My Work**
-and the system tells them what to do next.
+One app for the whole showroom, from the first walk-in to delivery and the feedback call. It works on phones and computers. Every person has their own login and sees the work waiting for them. Service is not included.
 
-> **Status:** Milestone 1 (Foundation) complete. See `docs/IMPLEMENTATION_STATUS.md`.
-> Architecture and business rules are frozen — see `docs/` (governance set).
+- **Setting it up and using it:** [`docs/14_SETUP_AND_USE.md`](docs/14_SETUP_AND_USE.md)
+- **How the showroom works, desk by desk:** [`docs/13_SHOWROOM_OPERATING_BLUEPRINT.md`](docs/13_SHOWROOM_OPERATING_BLUEPRINT.md)
+- **What is built and what is not:** [`docs/IMPLEMENTATION_STATUS.md`](docs/IMPLEMENTATION_STATUS.md)
 
-## Repository layout
+| Folder | What it is |
+|---|---|
+| `akar-dos-api/` | Server: NestJS, Prisma, PostgreSQL 16 |
+| `akar-dos-web/` | Screens: React, Vite. The server serves the built files |
+| `docs/` | Specification and guides |
+| repository root, `smartdeal-crm/` | Older Express and MongoDB app, separate from AKAR DOS |
 
-```
-akar-dos-api/     NestJS 11 + Prisma 7 + PostgreSQL 16 backend
-akar-dos-web/     React 19 + Vite PWA frontend
-docker-compose.yml  PostgreSQL 16 (5433) + Redis 7
-docs/             Specification, analysis, plan, and program governance
-*  (repo root)    Legacy Express/Mongo prototype — reference only, not built
-```
+## Try it on your computer
 
-The legacy Express/MongoDB files at the repository root and the `smartdeal-crm/`
-folder are **reference material only** (business knowledge). The live system is
-built from scratch under `akar-dos-api/` and `akar-dos-web/`.
-
-## Prerequisites
-- Node.js 22+, npm 10+
-- PostgreSQL 16 (via Docker or local). Redis 7 is optional in V1.
-
-## Quick start (backend)
+Needs Node 22.12+ and PostgreSQL 16 (`docker compose up -d postgres` starts one on port 5433).
 
 ```bash
-# 1. Start infrastructure (PostgreSQL on 5433, Redis on 6379)
-docker compose up -d
-
-# 2. Configure and install
-cd akar-dos-api
-cp .env.example .env            # adjust DATABASE_URL if needed
-npm install
-
-# 3. Migrate + seed (creates 11 staff users, RBAC matrix, config)
-npm run db:generate
-npm run db:deploy               # or: npm run db:migrate (dev)
-npm run db:seed
-
-# 4. Run the API (http://localhost:3000/api/v1)
-npm run start:dev
+cd akar-dos-web && npm ci && npm run build
+cd ../akar-dos-api && npm ci && cp .env.example .env
+npm run db:generate && npm run db:deploy
+SEED_PASSWORD='choose-a-password' SEED_DEMO=1 npm run db:seed
+npm run build && npm run start:prod
 ```
 
-> **Prisma 7 note:** the schema/migration engine binary is downloaded on first
-> use. In restricted networks set `NODE_EXTRA_CA_CERTS` to your proxy CA, or
-> pre-place the binary and point `PRISMA_SCHEMA_ENGINE_BINARY` at it. The runtime
-> client is Rust-free (pg driver adapter) and needs no engine binary.
+Open http://localhost:3000. `SEED_DEMO=1` makes one login for every desk with that password: `GM_01`, `SALES_01`, `RECEPTION_01` and so on (`akar-dos-api/prisma/seed.ts`). Leave it out for the real system.
 
-## Quick start (frontend)
+For development run `npm run start:dev` in the API folder and `npm run dev` in the web folder.
 
-```bash
-cd akar-dos-web
-cp .env.example .env            # VITE_API_URL=http://localhost:3000
-npm install
-npm run dev                     # http://localhost:5173
-```
-
-## Seed logins
-
-| Login ID (salesTeamId) | Password | Role |
-|------------------------|----------|------|
-| GM_01 | Gm@12345 | GM |
-| RECEPTION_01 | Rec@12345 | RECEPTION |
-| SALES_01 | Sales@123 | SALES |
-| CASHIER_MANAGER_01 | Cash@123 | CASHIER_MANAGER |
-| PDI_MANAGER_01 | Pdi@1234 | PDI_MANAGER |
-| …and 6 more (see `akar-dos-api/prisma/seed.ts`) | | |
-
-## Quality gates
+## Checks
 
 ```bash
 cd akar-dos-api
-npm run lint        # ESLint (0 errors)
-npm test            # unit tests (engines, RBAC, password)
-npm run test:e2e    # end-to-end against the seeded database
-npm run build       # nest build
+npm run lint && npm test
+npm run test:e2e    # needs a throwaway database seeded with SEED_DEMO=1, and SEED_PASSWORD in .env
 ```
 
-## Milestone 1 — what's implemented
-- PostgreSQL schema (identity, RBAC, permissions, audit, domain events, tasks,
-  notifications, config) via Prisma 7 with the pg driver adapter.
-- JWT auth (15m access / 7d refresh, rotating sessions), bcrypt cost 12.
-- RBAC: role guard + resource-level Permission Engine + static action policy.
-- User & role management, audit log, domain-event store.
-- Tasks / **My Work** API and Notifications framework (Socket.IO, in-app only).
-- Unified response envelope, global exception filter, rate limiting, health check.
-- React frontend foundation: Login + My Work with loading/empty/error states.
+## Older app (repository root)
 
-## API surface (V1, `/api/v1`)
-`POST /auth/login` · `POST /auth/refresh` · `POST /auth/logout` · `GET /auth/me`
-· `GET /users` · `GET /users/:id` · `POST /users` · `PATCH /users/:id`
-· `GET /roles` · `GET /permissions` · `GET /tasks/my-work`
-· `GET /notifications` · `POST /notifications/:id/read|action`
-· `GET /health` · WS `/notifications`
+Needs Node 22.12+ and MongoDB. Copy `.env.example` to `.env` and set `MONGO_URI`.
 
-## Documentation
-- `docs/01–03` — analysis, plan, architecture review
-- `docs/04–12` + `PROGRAM_GOVERNANCE_INDEX.md` — program governance
-- `docs/IMPLEMENTATION_STATUS.md` — live build status
-- `docs/TECHNICAL_DEBT.md`, `docs/OPEN_TASKS.md`
+```bash
+npm ci
+ADMIN_PASSWORD='...' npm run create-admin -- <userId> "<username>"   # first admin only
+npm start
+```
 
-## License
-UNLICENSED — proprietary to AKAR Technologies.
+There is no public signup: an admin creates staff accounts with `POST /auth/signup`. Its tests drop their database on every run, so use one whose name contains `test`:
+
+```bash
+TEST_MONGO_URI=mongodb://127.0.0.1:27017/tatacar_test npm test
+```
