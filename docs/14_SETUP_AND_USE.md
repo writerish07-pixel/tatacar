@@ -35,10 +35,11 @@
 |---|---|---|
 | New enquiry | Reception or salesperson | Given to the chosen salesperson, or the next in turn |
 | Follow-up | Salesperson | Reminder on the date; the team leader hears if it is missed |
-| Test drive | Coordinator | Slot, licence and kilometres. With no demo car, the customer waits in a list |
-| Quotation | Salesperson | Extra discount above the limit goes to the team leader, manager or GM |
-| Booking | Salesperson | Cashier, accessories and documents all start together |
-| Payment | Cashier takes it, Accounts verifies it | The first verified payment fixes the place in the queue. The oldest matching car is held |
+| Test drive | Salesperson and coordinator | Salesperson asks. Coordinator marks **Car is ready**. Salesperson is told, starts the drive with licence and kilometres, and finishes it. With no demo car, the customer waits in a list |
+| Quotation | Salesperson | Saved under **Quotations** and sent on WhatsApp. Find it later by the customer's mobile |
+| Book now | Salesperson | From the saved quotation. Papers are added by camera or file; the GM sets which ones are needed in Settings |
+| Approval | Team leader, manager or GM | Only when the extra discount is above the salesperson's limit. It goes to the nearest senior whose limit covers it |
+| Payment | Salesperson uploads the booking proof (the cashier can also take money), Accounts confirms it | The first confirmed payment fixes the place in the queue. The oldest matching car is held |
 | Loan, inspection, invoice, insurance, registration, fitting | Each desk | Each step opens when the ones before it are finished |
 | No dues | Every desk | When all have said yes, the GM can release the car |
 | Gate pass and delivery | GM | Feedback call goes to customer relations |

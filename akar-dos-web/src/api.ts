@@ -35,8 +35,8 @@ async function send(path: string, method: string, body: unknown, token?: string)
   try {
     return await fetch(`/api/v1${path}`, {
       method,
-      headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: { ...(body === undefined || body instanceof FormData ? {} : { 'Content-Type': 'application/json' }), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: body === undefined || body instanceof FormData ? body : JSON.stringify(body),
     });
   } catch {
     throw new ApiError('No connection. Check your internet and try again.', 0);
@@ -82,6 +82,7 @@ export async function apiFull<T>(path: string, method = 'GET', body?: unknown): 
 }
 export const get = async <T,>(path: string): Promise<T> => (await apiFull<T>(path)).data;
 export const post = async <T = unknown,>(path: string, body: unknown = {}): Promise<T> => (await apiFull<T>(path, 'POST', body)).data;
+export const remove = async (path: string): Promise<unknown> => (await apiFull(path, 'DELETE')).data;
 export const patch = async <T = unknown,>(path: string, body: unknown): Promise<T> => (await apiFull<T>(path, 'PATCH', body)).data;
 
 export async function login(userId: string, password: string): Promise<AuthUser> {

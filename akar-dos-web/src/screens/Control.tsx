@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { post } from '../api';
 import { Choice, day, Empty, Field, inr, isoDay, Loader, Page, Problem, SheetButton, Tag, text, useAction, useLoad, useUser, whatsapp, when, words } from '../ui';
+import { ViewFile } from '../files';
 import { modeName } from './Bookings';
 
 interface MoneyData {
-  pending: Array<{ id: string; receiptNo: number; amount: string; mode: string; reference: string | null; receivedById: string; receivedByName: string; createdAt: string; booking: { id: string; number: number; lead: { name: string } } }>;
+  pending: Array<{ id: string; receiptNo: number; amount: string; mode: string; reference: string | null; receivedById: string; receivedByName: string; createdAt: string; proof: { id: string } | null; booking: { id: string; number: number; lead: { name: string; mobile: string } } }>;
   refunds: Array<{ id: string; number: number; refundDue: string; cancelReason: string; lead: { name: string; mobile: string } }>;
   unmatched: Array<{ id: string; amount: string; mode: string; reference: string; payerName: string | null; mobile: string | null; receivedOn: string; maybe: Array<{ id: string; name: string; stage: string; assignedTo: { name: string }; bookings: Array<{ id: string; number: number }> }> }>;
 }
@@ -28,7 +29,7 @@ export function Money() {
         <Field label="Payer mobile (optional)" hint="If this person has no booking, the GM is told"><input name="mobile" inputMode="numeric" pattern="[6-9][0-9]{9}" /></Field>
       </SheetButton>) : null}>
       <Problem text={act.error} />
-      <h2 className="group">To verify <span>{data.pending.length}</span></h2>
+      <h2 className="group">Payments to confirm <span>{data.pending.length}</span></h2>
       {data.pending.length === 0 ? <Empty>Every receipt is checked.</Empty> : null}
       <div className="rows">
         {data.pending.map((p) => (
@@ -36,6 +37,7 @@ export function Money() {
             <span><b>{inr(p.amount)}</b><small>{modeName(p.mode)} {p.reference}. Receipt {p.receiptNo}, taken by {p.receivedByName}, {when(p.createdAt)}</small><small><a href={`#/bookings/${p.booking.id}`}>Booking {p.booking.number}, {p.booking.lead.name}</a></small></span>
             {accounts && p.receivedById !== user.id ? (
               <span className="right actions">
+                {p.proof ? <ViewFile id={p.proof.id} label={`Proof: ${p.booking.lead.name}`} /> : null}
                 <button className="btn main small" disabled={act.busy} onClick={() => void act.run(() => after(post(`/payments/${p.id}/decision`, { approve: true })))}>Money received</button>
                 <SheetButton label="Not received" tone="small" save="Reject receipt" saveTone="danger" submit={(f) => after(post(`/payments/${p.id}/decision`, { approve: false, note: text(f, 'note') }))}><Field label="Reason"><input name="note" required /></Field></SheetButton>
               </span>

@@ -127,6 +127,7 @@ export function Imports() {
 
 const SETTINGS: Array<[string, Array<[string, string, string?]>]> = [
   ['Printed on papers', [['companyName', 'Dealer name'], ['companyAddress', 'Address'], ['companyPhone', 'Phone'], ['companyGstin', 'GST number'], ['bankDetails', 'Bank details for payment'], ['quotationTerms', 'Terms'], ['quotationValidDays', 'Quotation is valid for (days)']]],
+  ['Booking', [['bookingDocuments', 'Papers needed for a booking', 'Separate with commas']]],
   ['Money rules', [['tcsEnabled', 'Add TCS'], ['tcsThreshold', 'TCS applies above (₹)'], ['tcsRatePercent', 'TCS rate (%)', 'Confirm the TCS rules with your CA'], ['panAbove', 'PAN is compulsory above (₹)'], ['cashLimit', 'Cash per booking must stay below (₹)'], ['cancellationCharge', 'Cancellation charge (₹)'], ['deliverOnBankOrder', "Deliver on the bank's delivery order, before the loan money arrives"]]],
   ['Reminders', [['firstContactMinutes', 'Meet a new customer within (minutes)'], ['stepReminderHours', 'A step is late after (hours)'], ['testDriveMinutes', 'Time kept for one test drive (minutes)'], ['customerCheckDays', 'Ask the customer about booking after (days)']]],
 ];

@@ -8,6 +8,7 @@ export interface Catalog {
   accessories: Accessory[];
   staff: Array<{ id: string; name: string; role: string; vehicleType: string }>;
   stock: Array<{ model: string; fuel: string; variant: string; colour: string; modelYear: number; status: string; count: number }>;
+  bookingDocuments: string[];
   cars: Array<{ model: string; fuel: string; vehicleType: string }>;
 }
 export const useCatalog = () => useLoad<Catalog>('/catalog');

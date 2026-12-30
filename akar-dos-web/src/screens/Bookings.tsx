@@ -2,12 +2,13 @@ import { useState } from 'react';
 import { post } from '../api';
 import { eq, useCatalog } from '../catalog';
 import { ActionForm, Choice, day, Empty, Field, inr, Loader, Page, Pager, Sheet, SheetButton, Tabs, Tag, text, useAction, useLoad, useUser, whatsapp, when, words, roleName, Problem } from '../ui';
+import { Documents, FilePicker, Preview, ViewFile, type Doc } from '../files';
 import { AccessoryPicker, BillTable, Letterhead, type Breakdown, type Company } from './Quotations';
 
 interface Row { id: string; number: number; model: string; variant: string; colour: string; status: string; total: number; paid: number; cancelAskedAt: string | null; lead: { name: string }; sales: { name: string }; unit: { vin: string } | null; waitingOn: string[]; createdAt: string }
 
-export function Bookings() {
-  const [view, setView] = useState('active');
+export function Bookings({ start = 'active' }: { start?: string }) {
+  const [view, setView] = useState(start);
   const [q, setQ] = useState('');
   const [page, setPage] = useState(1);
   const { data, meta, error, reload } = useLoad<Row[]>(`/bookings?view=${view}&page=${page}&q=${encodeURIComponent(q)}`);
@@ -32,16 +33,40 @@ export function Bookings() {
 
 interface StepField { name: string; label: string; type: 'text' | 'number' | 'check'; required: boolean; pattern?: string; hint?: string }
 interface Step { code: string; label: string; status: string; roles: string[]; auto: boolean; fields: StepField[]; data: Record<string, string | number | boolean>; doneAt: string | null; doneByName: string | null; readyAt: string | null; mine: boolean }
-interface Payment { id: string; receiptNo: number; amount: string; mode: string; reference: string | null; status: string; receivedByName: string; decidedByName: string | null; rejectReason: string | null; createdAt: string }
+interface Payment { id: string; receiptNo: number; amount: string; mode: string; reference: string | null; status: string; receivedByName: string; decidedByName: string | null; rejectReason: string | null; createdAt: string; proof: { id: string } | null }
 interface Booking {
   id: string; number: number; model: string; fuel: string; variant: string; colour: string; modelYear: number; status: string; purchaseMode: string; promisedDate: string | null; total: number; paid: number; balance: number;
   carTotal: string; accessoryTotal: string; accessories: Array<{ name: string; price: number }>; queuedAt: string | null; queuePlace: number | null; cancelAskedAt: string | null; cancelReason: string | null; refundDue: string | null; refundedAt: string | null; refundRef: string | null;
-  createdAt: string; deliveredAt: string | null; settings: Company; quotation: { breakdown: Breakdown };
+  createdAt: string; deliveredAt: string | null; settings: Company; quotation: { id: string; breakdown: Breakdown; status: string; additionalDiscount: string }; documents: Doc[];
   lead: { id: string; name: string; mobile: string; address: string | null }; sales: { id: string; name: string };
   unit: { vin: string; location: string | null; keyNumber: string | null; stockDate: string } | null; steps: Step[]; payments: Payment[];
 }
 
-function StepForm({ b, step, done }: { b: Booking; step: Step; done: () => void }) {
+function ProofForm({ b, done }: { b: Booking; done: () => void }) {
+  const [mode, setMode] = useState('UPI');
+  const [file, setFile] = useState<File | null>(null);
+  return (
+    <ActionForm label="Send to Accounts" submit={async (f) => {
+      if (!file) throw new Error('Add the photo of the payment proof');
+      const body = new FormData();
+      body.set('amount', text(f, 'amount'));
+      body.set('mode', mode);
+      if (text(f, 'reference')) body.set('reference', text(f, 'reference'));
+      body.set('file', file);
+      await post(`/bookings/${b.id}/proof`, body);
+      done();
+    }}>
+      <Field label="Amount paid"><input name="amount" type="number" min="1" step="0.01" required /></Field>
+      <Choice label="How" value={mode} onChange={setMode} options={['UPI', 'BANK', 'CARD', 'CHEQUE', 'CASH'].map((m) => ({ value: m, label: modeName(m) }))} />
+      {mode !== 'CASH' ? <Field label={mode === 'CHEQUE' ? 'Cheque number' : 'Reference number (UTR)'}><input name="reference" required maxLength={80} /></Field> : null}
+      <p><b>Photo of the proof</b><small>UPI screenshot, bank slip, card slip or cash receipt</small></p>
+      {file ? <Preview file={file} /> : null}
+      <FilePicker onFile={setFile} />
+    </ActionForm>
+  );
+}
+
+function StepForm({ b, step, done, reload }: { b: Booking; step: Step; done: () => void; reload: () => void }) {
   const cat = useCatalog();
   const [picked, setPicked] = useState<string[] | null>(null);
   const items = (cat.data?.accessories ?? []).filter((a) => a.model === 'ALL' || eq(a.model, b.model) || b.accessories.some((x) => x.name === a.name));
@@ -49,7 +74,9 @@ function StepForm({ b, step, done }: { b: Booking; step: Step; done: () => void 
   const list = step.code === 'ACCESSORY_ORDER';
   if (list && !cat.data) return <Loader error={cat.error} onRetry={cat.reload} />;
   return (
-    <ActionForm label={step.code === 'DELIVERY' ? 'Issue gate pass and deliver' : 'Finish this step'} submit={async (f) => {
+    <>
+    {step.code === 'DOCUMENTS' ? <Documents leadId={b.lead.id} docs={b.documents} needed={cat.data?.bookingDocuments ?? []} canAdd onChange={reload} /> : null}
+    <ActionForm label={step.code === 'DELIVERY' ? 'Issue gate pass and deliver' : step.code === 'DOCUMENTS' ? 'Submit papers' : 'Finish this step'} submit={async (f) => {
       const data: Record<string, unknown> = {};
       for (const x of step.fields) {
         const v = text(f, x.name);
@@ -70,6 +97,7 @@ function StepForm({ b, step, done }: { b: Booking; step: Step; done: () => void 
         </Field>
       ))}
     </ActionForm>
+    </>
   );
 }
 
@@ -80,6 +108,7 @@ export function BookingPage({ id }: { id: string }) {
   const user = useUser();
   const { data: b, error, reload } = useLoad<Booking>(`/bookings/${id}`);
   const [open, setOpen] = useState<Step | null>(null);
+  const [proof, setProof] = useState(false);
   const [mode, setMode] = useState('UPI');
   const [paper, setPaper] = useState<'form' | 'gate' | Payment | null>(null);
   const act = useAction();
@@ -94,7 +123,12 @@ export function BookingPage({ id }: { id: string }) {
   const pdi = b.steps.find((s) => s.code === 'PDI');
   const done = b.steps.filter((s) => s.status === 'DONE').length;
   const count = b.steps.filter((s) => s.status !== 'SKIPPED').length;
+  const ready = (code: string) => active && b.steps.some((s) => s.code === code && s.status === 'READY');
+  const canProof = ready('BOOKING_PROOF') && seller && (user.role !== 'SALES' || b.sales.id === user.id);
+  const approvedYet = b.steps.some((s) => s.code === 'APPROVAL' && s.status === 'DONE');
   const mine = b.steps.filter((s) => s.mine);
+  const papers = mine.find((s) => s.code === 'DOCUMENTS');
+  const unsure = b.payments.some((p) => p.status === 'RECEIVED');
   return (
     <Page title={b.lead.name} back="#/bookings" action={<Tag value={b.cancelAskedAt && b.status === 'ACTIVE' ? 'CANCELLATION_ASKED' : b.status} />}>
       {b.cancelAskedAt && b.status === 'ACTIVE' ? (
@@ -113,13 +147,17 @@ export function BookingPage({ id }: { id: string }) {
         </section>
       ) : null}
       {b.status === 'CANCELLED' ? <p className="notice bad">Cancelled: {b.cancelReason}. {b.refundedAt ? `Refunded ${inr(b.refundDue)}, ref ${b.refundRef}.` : `Refund due ${inr(b.refundDue)}.`}</p> : null}
+      {active && papers && is('SALES', 'TL') ? <section className="card notice-card"><p><b>Next: add the customer's papers.</b></p><button className="btn main" onClick={() => setOpen(papers)}>Add papers</button></section> : null}
+      {ready('APPROVAL') ? <section className="card notice-card"><p>Waiting for approval of <b>{inr(b.quotation.additionalDiscount)}</b> extra discount.</p>{manager || is('TL') ? <a className="btn main" href={`#/quotations/${b.quotation.id}`}>Open the approval</a> : null}</section> : null}
+      {canProof ? <section className="card notice-card"><p><b>Next: take the booking amount and upload the proof.</b> Accounts is told at once.</p><button className="btn main" onClick={() => setProof(true)}>Upload payment proof</button></section> : null}
+      {active && unsure && !b.unit ? <p className="notice">Proof is with Accounts. The car is held as soon as they confirm the money.</p> : null}
       <div className="cols">
         <div>
           <section className="card">
             <p className="big">{b.model} {b.variant}</p>
             <p className="muted">Booking {b.number}, {b.fuel}, {b.colour}, {b.modelYear}. {b.purchaseMode === 'LOAN' ? 'Bank loan' : 'Own money'}. By {b.sales.name}, {day(b.createdAt)}</p>
             <dl>
-              <dt>Car</dt><dd>{b.unit ? <><b>{b.unit.vin}</b>{b.unit.location ? `, ${b.unit.location}` : ''}{b.unit.keyNumber ? `, key ${b.unit.keyNumber}` : ''}</> : b.queuePlace ? `Waiting list, number ${b.queuePlace}` : b.status === 'ACTIVE' ? 'Held once the first payment is verified' : 'None'}</dd>
+              <dt>Car</dt><dd>{b.unit ? <><b>{b.unit.vin}</b>{b.unit.location ? `, ${b.unit.location}` : ''}{b.unit.keyNumber ? `, key ${b.unit.keyNumber}` : ''}</> : b.queuePlace ? `Waiting list, number ${b.queuePlace}` : b.status === 'ACTIVE' ? 'Held once Accounts confirms the first payment' : 'None'}</dd>
               {b.promisedDate ? <><dt>Promised for</dt><dd>{day(b.promisedDate)}</dd></> : null}
               <dt>Mobile</dt><dd><a href={`tel:+91${b.lead.mobile}`}>{b.lead.mobile}</a></dd>
             </dl>
@@ -135,9 +173,9 @@ export function BookingPage({ id }: { id: string }) {
             <h2>Money</h2>
             <div className="stats"><div><small>Total</small><b>{inr(b.total)}</b></div><div><small>Verified</small><b>{inr(b.paid)}</b></div><div><small>Balance</small><b>{inr(b.balance)}</b></div></div>
             {b.payments.map((p) => (
-              <div className="line" key={p.id}><span><b>{inr(p.amount)}</b> {modeName(p.mode)} {p.reference}<small>Receipt {p.receiptNo}, {p.receivedByName}, {when(p.createdAt)}{p.rejectReason ? `. ${p.rejectReason}` : ''}</small></span><span className="right"><Tag value={p.status} />{p.status !== 'REJECTED' ? <button className="btn small" onClick={() => setPaper(p)}>Receipt</button> : null}</span></div>
+              <div className="line" key={p.id}><span><b>{inr(p.amount)}</b> {modeName(p.mode)} {p.reference}<small>Receipt {p.receiptNo}, {p.receivedByName}, {when(p.createdAt)}{p.rejectReason ? `. ${p.rejectReason}` : ''}</small></span><span className="right"><Tag value={p.status} />{p.proof ? <ViewFile id={p.proof.id} label="Payment proof" /> : null}{p.status !== 'REJECTED' ? <button className="btn small" onClick={() => setPaper(p)}>Receipt</button> : null}</span></div>
             ))}
-            {active && is('OWNER', 'GM', 'CASHIER_MANAGER') ? (
+            {active && approvedYet && is('OWNER', 'GM', 'CASHIER_MANAGER') ? (
               <SheetButton label="Take payment" tone="main" save="Save receipt" submit={(f) => after(post(`/bookings/${id}/payments`, { amount: Number(text(f, 'amount')), mode, reference: text(f, 'reference') || undefined }))}>
                 <Field label="Amount"><input name="amount" type="number" min="1" step="0.01" required /></Field>
                 <Choice label="How" value={mode} onChange={setMode} options={MODES.map((m) => ({ value: m, label: modeName(m) }))} />
@@ -145,6 +183,7 @@ export function BookingPage({ id }: { id: string }) {
               </SheetButton>
             ) : null}
           </section>
+          {b.documents.length ? <section className="card"><h2>Papers</h2><Documents leadId={b.lead.id} docs={b.documents} needed={[]} canAdd={false} onChange={reload} /></section> : null}
           <section className="card"><h2>Bill</h2><BillTable b={{ ...b.quotation.breakdown, accessories: b.accessories, accessoryTotal: Number(b.accessoryTotal), total: b.total }} /></section>
         </div>
         <section className="card">
@@ -165,7 +204,8 @@ export function BookingPage({ id }: { id: string }) {
           </ol>
         </section>
       </div>
-      {open ? <Sheet title={open.label} onClose={() => setOpen(null)}><StepForm b={b} step={open} done={() => { setOpen(null); reload(); }} /></Sheet> : null}
+      {open ? <Sheet title={open.label} onClose={() => setOpen(null)}><StepForm b={b} step={open} reload={reload} done={() => { setOpen(null); reload(); }} /></Sheet> : null}
+      {proof ? <Sheet title="Booking payment proof" onClose={() => setProof(false)}><ProofForm b={b} done={() => { setProof(false); reload(); }} /></Sheet> : null}
     </Page>
   );
 }

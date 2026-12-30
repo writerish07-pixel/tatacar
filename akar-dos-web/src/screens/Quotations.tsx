@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { post } from '../api';
 import { eq, uniq, useCatalog } from '../catalog';
-import { Choice, day, Empty, Field, go, inr, isoDay, Loader, Page, Problem, SheetButton, Tag, text, useAction, useLoad, useUser, whatsapp } from '../ui';
+import { Choice, day, Empty, Field, go, inr, isoDay, Loader, Page, Pager, Problem, SheetButton, Tag, text, useAction, useLoad, useUser, whatsapp } from '../ui';
 
 export interface Breakdown {
   exShowroom: number; discounts: Array<{ label: string; amount: number }>; additionalDiscount: number; billingPrice: number; tcs: number;
@@ -98,7 +98,7 @@ export function QuoteBuilder({ leadId }: { leadId: string }) {
                   </fieldset>
                 ) : null;
               })}
-              <Field label="Extra discount" hint="Above your limit, it goes for approval"><input inputMode="decimal" value={extra} onChange={(e) => setExtra(e.target.value.replace(/[^\d.]/g, ''))} /></Field>
+              <Field label="Extra discount" hint="Above your limit, it goes for approval when the customer books"><input inputMode="decimal" value={extra} onChange={(e) => setExtra(e.target.value.replace(/[^\d.]/g, ''))} /></Field>
               <fieldset className="field"><legend>Accessories</legend>
                 <AccessoryPicker value={accs} onChange={setAccs} items={accessories.filter((a) => a.model === 'ALL' || eq(a.model, item.model))} />
               </fieldset>
@@ -117,6 +117,30 @@ export function QuoteBuilder({ leadId }: { leadId: string }) {
   );
 }
 
+interface QuoteRow { id: string; number: number; version: number; model: string; fuel: string; variant: string; colour: string; total: string; status: string; validUntil: string; createdAt: string; lead: { id: string; name: string; mobile: string; stage: string; assignedTo: { name: string } } }
+/** Type the customer's mobile, open the quotation, book. */
+export function Quotations() {
+  const [q, setQ] = useState('');
+  const [page, setPage] = useState(1);
+  const { data, meta, error, reload } = useLoad<QuoteRow[]>(`/quotations?page=${page}&q=${encodeURIComponent(q)}`);
+  return (
+    <Page title="Quotations">
+      <input className="search" type="search" inputMode="tel" placeholder="Customer mobile or name" aria-label="Search quotations by mobile or name" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
+      {!data ? <Loader error={error} onRetry={reload} /> : data.length === 0 ? <Empty>{q ? 'No saved quotation for this customer.' : 'No saved quotations. Make one from the customer\'s enquiry.'}</Empty> : (
+        <div className="rows">
+          {data.map((x) => (
+            <a className="row" key={x.id} href={`#/quotations/${x.id}`}>
+              <span><b>{x.lead.name}, {x.lead.mobile}</b><small>{x.model} {x.fuel} {x.variant}, {x.colour}</small><small>{day(x.createdAt)}, valid until {day(x.validUntil)}. {x.lead.assignedTo.name}</small></span>
+              <span className="right"><b>{inr(x.total)}</b><small>{x.status === 'PENDING_APPROVAL' ? 'Discount needs approval' : 'Ready to book'}</small></span>
+            </a>
+          ))}
+        </div>
+      )}
+      <Pager page={page} meta={meta} onPage={setPage} />
+    </Page>
+  );
+}
+
 export interface Company { companyName: string; companyAddress: string; companyPhone: string; companyGstin: string; bankDetails: string; quotationTerms: string; cancellationCharge: number }
 export function Letterhead({ s, title, right }: { s: Company; title: string; right: string[] }) {
   return (
@@ -130,7 +154,8 @@ export function Letterhead({ s, title, right }: { s: Company; title: string; rig
 interface Quotation {
   id: string; number: number; version: number; model: string; fuel: string; variant: string; colour: string; modelYear: number; breakdown: Breakdown; additionalDiscount: string; status: string; validUntil: string;
   createdAt: string; createdById: string; createdByName: string; decidedByName: string | null; decisionNote: string | null; settings: Company;
-  lead: { id: string; name: string; mobile: string; address: string | null; assignedTo: { name: string } };
+  bookings: Array<{ id: string; number: number; steps: Array<{ status: string }> }>;
+  lead: { id: string; name: string; mobile: string; stage: string; address: string | null; assignedTo: { name: string } };
 }
 
 export function QuotationPage({ id }: { id: string }) {
@@ -141,36 +166,39 @@ export function QuotationPage({ id }: { id: string }) {
   if (!q) return <Page title="Quotation"><Loader error={error} onRetry={reload} /></Page>;
   const pending = q.status === 'PENDING_APPROVAL';
   const boss = ['OWNER', 'GM'].includes(user.role);
-  const canDecide = pending && (boss || (['EV_MANAGER', 'PV_MANAGER', 'TL'].includes(user.role) && q.createdById !== user.id));
-  const approved = q.status === 'APPROVED';
+  const booking = q.bookings[0];
+  const sent = pending && booking?.steps[0]?.status === 'READY';
+  const canDecide = sent && (boss || (['EV_MANAGER', 'PV_MANAGER', 'TL'].includes(user.role) && q.createdById !== user.id));
+  const usable = q.status === 'APPROVED' || pending;
   const seller = ['OWNER', 'GM', 'EV_MANAGER', 'PV_MANAGER', 'TL', 'SALES'].includes(user.role);
   const b = q.breakdown;
   const message = [
     `Hello ${q.lead.name},`, `Your quotation from ${q.settings.companyName}:`, `${q.model} ${q.variant} ${q.fuel}, ${q.colour}`, `Ex-showroom: ${inr(b.exShowroom)}`,
-    b.billingPrice < b.exShowroom ? `Your discount: ${inr(b.exShowroom - b.billingPrice)}` : '', `On-road total: ${inr(b.total)}`, `Valid until ${day(q.validUntil)}.`, user.name,
+    b.billingPrice < b.exShowroom ? `Your discount: ${inr(b.exShowroom - b.billingPrice)}` : '', `On-road total: ${inr(b.total)}`, `Valid until ${day(q.validUntil)}.`, pending ? 'The discount is subject to final approval at booking.' : '', user.name,
   ].filter(Boolean).join('\n');
   return (
     <Page title={`Quotation ${q.number}`} back={`#/leads/${q.lead.id}`} action={<Tag value={q.status} />}>
       {canDecide ? (
         <section className="card notice-card">
-          <p><b>{q.createdByName}</b> asks for {inr(q.additionalDiscount)} extra discount for {q.lead.name}.</p>
+          <p><b>{q.createdByName}</b> asks for {inr(q.additionalDiscount)} extra discount for {q.lead.name}. The customer's papers are in. <a href={`#/bookings/${booking.id}`}>See booking {booking.number}</a></p>
           <Problem text={act.error} />
           <div className="actions">
             <button className="btn main" disabled={act.busy} onClick={() => void act.run(() => post(`/quotations/${id}/decision`, { approve: true }).then(reload))}>Approve {inr(q.additionalDiscount)}</button>
             <SheetButton label="Refuse" save="Refuse" saveTone="danger" submit={(f) => post(`/quotations/${id}/decision`, { approve: false, note: text(f, 'note') }).then(reload)}><Field label="Reason"><input name="note" required /></Field></SheetButton>
           </div>
         </section>
-      ) : pending ? <p className="notice">Waiting for approval of {inr(q.additionalDiscount)} extra discount.</p> : null}
+      ) : pending ? <p className="notice">{sent ? 'Waiting for approval of' : 'Above your limit:'} {inr(q.additionalDiscount)} extra discount{sent ? '.' : '. It goes for approval once the customer books and the papers are in.'}</p> : null}
       {q.decisionNote ? <p className="notice">{q.decidedByName}: {q.decisionNote}</p> : null}
-      {approved ? (
+      {usable ? (
         <div className="actions noprint">
           <a className="btn" target="_blank" rel="noreferrer" href={whatsapp(q.lead.mobile, message)}>Send on WhatsApp</a>
           <button className="btn" onClick={() => window.print()}>Print or save PDF</button>
-          {seller ? (
-            <SheetButton label="Book this car" tone="main" title="Make the booking" save="Make booking" submit={async (f) => { const r = await post<{ id: string }>('/bookings', { quotationId: id, purchaseMode: mode, promisedDate: text(f, 'date') || undefined }); go(`#/bookings/${r.id}`); }}>
+          {booking ? <a className="btn main" href={`#/bookings/${booking.id}`}>Open booking {booking.number}</a> : null}
+          {seller && !booking && !['LOST', 'DELIVERED'].includes(q.lead.stage) ? (
+            <SheetButton label="Book now" tone="main" title={`Book for ${q.lead.name}`} save="Book and add papers" submit={async (f) => { const r = await post<{ id: string }>('/bookings', { quotationId: id, purchaseMode: mode, promisedDate: text(f, 'date') || undefined }); go(`#/bookings/${r.id}`); }}>
               <Choice label="How will they pay?" value={mode} onChange={setMode} options={[{ value: 'OWN_FUNDS', label: 'Own money' }, { value: 'LOAN', label: 'Bank loan' }]} />
               <Field label="Delivery date promised" hint="Leave empty if not promised"><input type="date" name="date" min={isoDay()} /></Field>
-              <p className="muted">The cashier will be asked to take the booking amount. The car is held once Accounts verifies it.</p>
+              <p className="muted">Next: add the customer's papers{pending ? ', get the discount approved' : ''}, then upload the payment proof. The car is held once Accounts confirms the money.</p>
             </SheetButton>
           ) : null}
         </div>
@@ -181,6 +209,7 @@ export function QuotationPage({ id }: { id: string }) {
         <BillTable b={b} />
         {q.settings.bankDetails ? <p className="pre"><b>Pay to</b> {q.settings.bankDetails}</p> : null}
         <p className="pre fine">{q.settings.quotationTerms}</p>
+        {pending ? <p className="fine">The additional discount is subject to final approval at booking.</p> : null}
         <p className="fine">Prepared by {q.createdByName}</p>
       </article>
     </Page>

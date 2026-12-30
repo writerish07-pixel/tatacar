@@ -3,7 +3,9 @@ import { type Booking, Prisma, type StepStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { PaginatedResult } from '../common/dto/pagination';
 import type { AuthenticatedUser } from '../common/types';
-import { bookingScope, isBoss, leadScope } from './access';
+import { bookingScope, documentKindsFor, isBoss, leadScope } from './access';
+import { DOCUMENT_FIELDS, DocumentsService, PROOF, type UploadedDoc } from './documents.service';
+import { approvers } from './seniors';
 import type { AccessoriesDto, CreateBookingDto, DecisionDto, LinkReceiptDto, ListDto, PaymentDto, UnmatchedDto } from './dto';
 import type { QuoteResult } from './pricing.engine';
 import { SettingsService, type ShowroomSettings } from './settings.service';
@@ -15,6 +17,7 @@ const PAGE = 30;
 const inr = (n: number): string => `₹${n.toLocaleString('en-IN')}`;
 const add = (values: Array<Prisma.Decimal | number>): number =>
   values.reduce<number>((s, v) => s + Math.round(Number(v) * 100), 0) / 100;
+export const listOf = (text: string): string[] => text.split(',').map((x) => x.trim()).filter(Boolean);
 interface AccessoryLine { name: string; price: number }
 
 /** Booking, money, car allotment, department steps, delivery and cancellation. */
@@ -24,6 +27,7 @@ export class BookingsService {
     private readonly prisma: PrismaService,
     private readonly work: WorkService,
     private readonly settings: SettingsService,
+    private readonly documents: DocumentsService,
   ) {}
 
   /**
@@ -85,10 +89,10 @@ export class BookingsService {
       include: {
         lead: { select: { id: true, name: true, mobile: true, email: true, address: true } },
         sales: { select: { id: true, name: true, teamLeaderId: true } },
-        quotation: { select: { id: true, version: true, breakdown: true } },
+        quotation: { select: { id: true, version: true, breakdown: true, status: true, additionalDiscount: true } },
         unit: true,
         steps: true,
-        payments: { orderBy: { createdAt: 'asc' } },
+        payments: { orderBy: { createdAt: 'asc' }, include: { proof: { select: { id: true, mime: true } } } },
       },
     });
     if (!b) throw new NotFoundException('Booking not found');
@@ -104,6 +108,9 @@ export class BookingsService {
         mine: row?.status === 'READY' && b.status !== 'CANCELLED' && !b.cancelAskedAt && this.mayDo(user, def, b),
       };
     });
+    const documents = documentKindsFor(user.role) === 'ALL'
+      ? await this.prisma.customerDocument.findMany({ where: { leadId: b.leadId, paymentId: null }, orderBy: { createdAt: 'asc' }, select: DOCUMENT_FIELDS })
+      : [];
     const total = add([b.carTotal, b.accessoryTotal]);
     const paid = add(b.payments.filter((p) => p.status === 'VERIFIED').map((p) => p.amount));
     const queuePlace =
@@ -115,7 +122,7 @@ export class BookingsService {
             },
           })) + 1
         : null;
-    return { ...b, steps, total, paid, balance: add([total, -paid]), queuePlace, settings };
+    return { ...b, steps, documents, total, paid, balance: add([total, -paid]), queuePlace, settings };
   }
 
   private mayDo(user: AuthenticatedUser, def: StepDef, b: { salesId: string }): boolean {
@@ -134,7 +141,7 @@ export class BookingsService {
       await w.tx.$queryRaw`SELECT id FROM leads WHERE id = ${found.leadId} FOR UPDATE`;
       const q = await w.tx.quotation.findUniqueOrThrow({ where: { id: found.id }, include: { lead: true } });
       if (['BOOKED', 'DELIVERED', 'LOST'].includes(q.lead.stage)) throw new ConflictException(`This enquiry is already ${q.lead.stage.toLowerCase()}`);
-      if (q.status !== 'APPROVED') throw new ConflictException('Only an approved quotation can be booked');
+      if (q.status !== 'APPROVED' && q.status !== 'PENDING_APPROVAL') throw new ConflictException('This is an old quotation. Use the latest one');
       if (q.validUntil.getTime() + 86400000 < Date.now()) throw new ConflictException('This quotation has expired. Make a new one');
 
       const breakdown = q.breakdown as unknown as QuoteResult;
@@ -156,11 +163,6 @@ export class BookingsService {
       await w.finish(['FIRST_CONTACT', 'FOLLOW_UP', 'MAKE_QUOTATION'], q.leadId);
       await w.leadLog(q.leadId, 'BOOKED', `Booking ${booking.number}, ${inr(Number(q.total))}`);
       await w.record('booking.created', 'booking', booking.id, { number: booking.number, total: Number(q.total), purchaseMode: dto.purchaseMode });
-      const cashier = await w.usersWithRole(['CASHIER_MANAGER'], q.lead.branchId);
-      await w.assign(cashier.map((c) => c.id), {
-        type: 'BOOKING_AMOUNT', title: `Take the booking amount from ${q.lead.name}`, description: `Booking ${booking.number}, ${q.model} ${q.variant}`,
-        entityType: 'booking', entityId: booking.id, priority: 'HIGH',
-      });
       await this.refresh(w, booking.id);
       return { id: booking.id, number: booking.number };
     });
@@ -180,7 +182,7 @@ export class BookingsService {
 
   /** Works out which steps are open now, and tells the people whose turn it is. */
   private async refresh(w: Work, id: string): Promise<void> {
-    const b = await w.tx.booking.findUniqueOrThrow({ where: { id }, include: { steps: true, payments: true, lead: true } });
+    const b = await w.tx.booking.findUniqueOrThrow({ where: { id }, include: { steps: true, payments: true, lead: true, quotation: true } });
     const settings = await this.settings.get(w.tx);
     const current = Object.fromEntries(b.steps.map((s) => [s.code, s.status])) as Record<string, StepStatus>;
     const total = add([b.carTotal, b.accessoryTotal]);
@@ -192,6 +194,8 @@ export class BookingsService {
     }
     const next = resolveSteps(current, {
       loan: b.purchaseMode === 'LOAN',
+      approved: b.quotation.status === 'APPROVED',
+      proofGiven: b.payments.some((p) => p.status !== 'REJECTED'),
       carAllotted: b.unitId !== null,
       fullyPaid: paid >= total,
       hasAccessories: (b.accessories as unknown as AccessoryLine[]).length > 0,
@@ -202,13 +206,22 @@ export class BookingsService {
       if (current[def.code] === status) continue;
       const stamp = { status, readyAt: status === 'READY' ? new Date() : null, escalatedAt: null, ...(status === 'DONE' && def.auto ? { doneAt: new Date(), doneByName: 'System' } : {}) };
       await w.tx.bookingStep.upsert({ where: { bookingId_code: { bookingId: id, code: def.code } }, update: stamp, create: { bookingId: id, code: def.code, ...stamp } });
-      if (status !== 'READY') {
+      if (def.code === 'APPROVAL') {
+        if (status !== 'READY') await w.finish('APPROVE_QUOTE', b.quotationId, status === 'LOCKED' ? 'CANCELLED' : 'COMPLETED');
+        else {
+          const extra = Number(b.quotation.additionalDiscount);
+          await w.assign(await approvers(w, b.lead, extra, b.quotation.createdById), {
+            type: 'APPROVE_QUOTE', title: `Approve ${inr(extra)} extra discount`, description: `Booking ${b.number}, ${b.lead.name}, ${b.model} ${b.variant}. By ${b.quotation.createdByName}`,
+            entityType: 'quotation', entityId: b.quotationId, priority: 'HIGH',
+          });
+        }
+      } else if (status !== 'READY') {
         await w.finish(def.code, id, status === 'LOCKED' ? 'CANCELLED' : 'COMPLETED');
       } else if (def.roles.length > 0) {
         const people = def.roles[0] === 'SALES' ? [b.salesId] : (await w.usersWithRole([def.roles[0]], b.lead.branchId)).map((u) => u.id);
         await w.assign(people, {
           type: def.code,
-          title: def.code === 'FULL_PAYMENT' ? `Collect the balance from ${b.lead.name}` : `${def.label}: ${b.lead.name}`,
+          title: def.code === 'BOOKING_PROOF' ? `Upload the booking payment proof: ${b.lead.name}` : def.code === 'FULL_PAYMENT' ? `Collect the balance from ${b.lead.name}` : `${def.label}: ${b.lead.name}`,
           description: `Booking ${b.number}, ${b.model} ${b.variant}`,
           entityType: 'booking', entityId: id,
           dueAt: def.code === 'FEEDBACK' ? new Date(Date.now() + 3 * 86400000) : null,
@@ -272,6 +285,11 @@ export class BookingsService {
 
   private async stepRule(w: Work, b: Booking, code: string, data: Record<string, string | number | boolean>): Promise<string | null> {
     const settings = await this.settings.get(w.tx);
+    if (code === 'DOCUMENTS') {
+      const have = await w.tx.customerDocument.findMany({ where: { leadId: b.leadId }, select: { kind: true } });
+      const missing = listOf(settings.bookingDocuments).filter((k) => !have.some((h) => h.kind.toLowerCase() === k.toLowerCase()));
+      if (missing.length > 0) return `Upload first: ${missing.join(', ')}`;
+    }
     if (code === 'DOCUMENTS' && Number(b.carTotal) > settings.panAbove && !data.pan) return `PAN is compulsory above ${inr(settings.panAbove)}`;
     if (code === 'LOAN' && Number(data.loanAmount) > add([b.carTotal, b.accessoryTotal])) return 'The loan is more than the price of the car';
     if (code === 'FEEDBACK' && ![1, 2, 3, 4, 5].includes(Number(data.score))) return 'Score must be 1 to 5';
@@ -340,6 +358,8 @@ export class BookingsService {
   // ───────────── Money ─────────────
 
   private async receive(w: Work, b: Booking, dto: PaymentDto, settings: ShowroomSettings) {
+    const approval = await w.tx.bookingStep.findUnique({ where: { bookingId_code: { bookingId: b.id, code: 'APPROVAL' } } });
+    if (approval?.status !== 'DONE') throw new ConflictException('Papers and price approval come before the payment');
     const reference = dto.reference?.trim() || null;
     if (dto.mode !== 'CASH' && !reference) throw new BadRequestException('Enter the reference number');
     const live = await w.tx.payment.findMany({ where: { bookingId: b.id, status: { not: 'REJECTED' } } });
@@ -354,13 +374,13 @@ export class BookingsService {
     const p = await w.tx.payment.create({
       data: { bookingId: b.id, amount: dto.amount, mode: dto.mode, reference, receivedById: w.actor.id, receivedByName: w.actor.name },
     });
-    await w.finish('BOOKING_AMOUNT', b.id);
     await w.record('payment.received', 'payment', p.id, { bookingId: b.id, amount: dto.amount, mode: dto.mode });
     const accounts = await w.usersWithRole(['ACCOUNTS_MANAGER']);
     await w.assign(accounts.map((a) => a.id), {
-      type: 'VERIFY_PAYMENT', title: `Verify ${inr(dto.amount)} by ${dto.mode.toLowerCase()}`, description: `Receipt ${p.receiptNo}, booking ${b.number}${reference ? `, ref ${reference}` : ''}`,
+      type: 'VERIFY_PAYMENT', title: `Verify ${inr(dto.amount)} by ${dto.mode === 'UPI' ? 'UPI' : dto.mode.toLowerCase()}`, description: `Receipt ${p.receiptNo}, booking ${b.number}${reference ? `, ref ${reference}` : ''}`,
       entityType: 'payment', entityId: p.id, priority: 'HIGH',
     });
+    await this.refresh(w, b.id);
     return p;
   }
 
@@ -370,6 +390,53 @@ export class BookingsService {
       this.active(b);
       const p = await this.receive(w, b, dto, await this.settings.get(w.tx));
       return { id: p.id, receiptNo: p.receiptNo };
+    });
+  }
+
+  /** The salesperson's payment proof: the receipt and its photo are saved together or not at all. */
+  async addProof(user: AuthenticatedUser, id: string, dto: PaymentDto, file: UploadedDoc | undefined) {
+    return this.work.run(user, async (w) => {
+      const b = await this.locked(w, user, id);
+      this.active(b);
+      const p = await this.receive(w, b, dto, await this.settings.get(w.tx));
+      await this.documents.save(w, b.leadId, PROOF, file, p.id);
+      return { id: p.id, receiptNo: p.receiptNo };
+    });
+  }
+
+  /** Extra discount above the salesperson's limit, decided after the papers are in. */
+  async decideQuote(user: AuthenticatedUser, quotationId: string, dto: DecisionDto) {
+    return this.work.run(user, async (w) => {
+      const found = await w.tx.booking.findFirst({ where: { quotationId, status: 'ACTIVE', lead: leadScope(user) } });
+      if (!found) throw new ConflictException('This quotation has not been sent for approval');
+      const b = await this.locked(w, user, found.id);
+      this.active(b);
+      const q = await w.tx.quotation.findUniqueOrThrow({ where: { id: quotationId } });
+      if (q.status !== 'PENDING_APPROVAL') throw new ConflictException('This quotation has already been decided');
+      const step = await w.tx.bookingStep.findUnique({ where: { bookingId_code: { bookingId: b.id, code: 'APPROVAL' } } });
+      if (step?.status !== 'READY') throw new ConflictException('The customer papers are not complete yet');
+      if (q.createdById === user.id && !isBoss(user)) throw new ForbiddenException('Someone else must approve your own request');
+      const me = await w.tx.user.findUniqueOrThrow({ where: { id: user.id } });
+      if (!isBoss(user) && Number(me.discountCap ?? 0) < Number(q.additionalDiscount)) throw new ForbiddenException('This discount is above your limit');
+      if (!dto.approve && !dto.note?.trim()) throw new BadRequestException('Give a reason for refusing');
+
+      const word = dto.approve ? 'approved' : 'refused';
+      await w.tx.quotation.update({ where: { id: quotationId }, data: { status: dto.approve ? 'APPROVED' : 'REJECTED', decidedByName: user.name, decisionNote: dto.note ?? null } });
+      await w.leadLog(b.leadId, 'QUOTATION', `Discount ${word}${dto.note ? `. ${dto.note}` : ''}`);
+      await w.record(`quotation.${word}`, 'quotation', quotationId, {}, dto.note);
+      await w.notify([q.createdById, b.salesId], 'APPROVAL', `Discount ${word}: booking ${b.number}`, dto.note ?? '', dto.approve ? 'booking' : 'lead', dto.approve ? b.id : b.leadId);
+      if (dto.approve) {
+        await this.refresh(w, b.id);
+        return { id: quotationId };
+      }
+      // No money has been taken yet, so the salesperson simply quotes again. The papers stay with the customer.
+      await w.finish('APPROVE_QUOTE', quotationId);
+      await w.finish(STEPS.map((s) => s.code), b.id, 'CANCELLED');
+      await w.tx.bookingStep.updateMany({ where: { bookingId: b.id, status: 'READY' }, data: { status: 'LOCKED', readyAt: null } });
+      await w.tx.booking.update({ where: { id: b.id }, data: { status: 'CANCELLED', cancelledAt: new Date(), cancelReason: `Discount refused: ${dto.note}`, refundDue: 0 } });
+      await w.tx.lead.update({ where: { id: b.leadId }, data: { stage: 'QUOTED', nextFollowUpAt: new Date() } });
+      await w.assign([b.salesId], { type: 'MAKE_QUOTATION', title: 'Discount refused: make a new quotation', description: dto.note, entityType: 'lead', entityId: b.leadId, priority: 'HIGH' });
+      return { id: quotationId };
     });
   }
 
@@ -391,6 +458,7 @@ export class BookingsService {
       await w.record(dto.approve ? 'payment.verified' : 'payment.rejected', 'payment', paymentId, { amount: Number(p.amount) }, dto.note);
       const word = dto.approve ? 'verified' : 'rejected';
       await w.notify([p.receivedById, b.salesId], dto.approve ? 'INFO' : 'ALERT', `${inr(Number(p.amount))} ${word}, booking ${b.number}`, dto.note ?? '', 'booking', b.id);
+      if (!dto.approve && b.status === 'ACTIVE') await this.refresh(w, b.id);
       if (dto.approve && b.status === 'ACTIVE') {
         // The first verified money fixes the customer's place in the queue.
         if (!b.queuedAt) await w.tx.booking.update({ where: { id: b.id }, data: { queuedAt: new Date() } });
@@ -409,7 +477,7 @@ export class BookingsService {
     const [pending, refunds, unmatched] = await Promise.all([
       this.prisma.payment.findMany({
         where: { status: 'RECEIVED' }, orderBy: { createdAt: 'asc' },
-        include: { booking: { select: { id: true, number: true, lead: { select: { name: true } } } } },
+        include: { proof: { select: { id: true, mime: true } }, booking: { select: { id: true, number: true, lead: { select: { name: true, mobile: true } } } } },
       }),
       this.prisma.booking.findMany({
         where: { status: 'CANCELLED', refundDue: { gt: 0 }, refundedAt: null }, orderBy: { cancelledAt: 'asc' },
@@ -508,7 +576,8 @@ export class BookingsService {
       if (b.unitId) await w.tx.inventoryUnit.update({ where: { id: b.unitId }, data: { status: 'AVAILABLE' } });
       await w.tx.bookingStep.updateMany({ where: { bookingId: id, status: 'READY' }, data: { status: 'LOCKED', readyAt: null } });
       await w.finish('APPROVE_CANCEL', id);
-      await w.finish([...STEPS.map((s) => s.code), 'BOOKING_AMOUNT'], id, 'CANCELLED');
+      await w.finish(STEPS.map((s) => s.code), id, 'CANCELLED');
+      await w.finish('APPROVE_QUOTE', b.quotationId, 'CANCELLED');
       await w.tx.lead.update({ where: { id: b.leadId }, data: { stage: 'LOST', lostReason: `Booking cancelled: ${b.cancelReason ?? ''}` } });
       await w.leadLog(b.leadId, 'CANCELLED', b.cancelReason ?? undefined);
       await w.record('booking.cancelled', 'booking', id, { refundDue, freedUnit: b.unitId }, b.cancelReason ?? undefined);

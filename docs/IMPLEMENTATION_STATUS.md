@@ -12,14 +12,14 @@
 
 ## Showroom flow (2026-12-30)
 
-**Built:** enquiries and follow-ups, test drives with waiting list, quotations and discount approval, bookings, two-person payments, first-come car allotment, accessories, loan, inspection, invoice and policy numbers, registration, no-dues by every desk, gate pass, feedback, cancellation and refund, customer checks, unclaimed bank money, late-work alerts, Excel upload, reports, staff and settings.
+**Built:** enquiries and follow-ups, test drives with waiting list, quotations found by mobile, bookings with uploaded papers, discount approval by limit, payment proof, a dashboard for each desk, two-person payments, first-come car allotment, accessories, loan, inspection, invoice and policy numbers, registration, no-dues by every desk, gate pass, feedback, cancellation and refund, customer checks, unclaimed bank money, late-work alerts, Excel upload, reports, staff and settings.
 
 **Not built:**
 
 - Automatic WhatsApp (needs a business account and approved Meta templates). The app opens WhatsApp with the message ready; a person sends it.
 - Alerts on a phone while the app is closed.
 - Sending invoices to Tally, Vahan, insurers or the Tata dealer system. Their numbers are typed in.
-- Uploading photos or document scans.
+- Reading text from uploaded papers. Uploads themselves work: photos and PDFs are kept in the database, so the database backup must be private.
 - Used-car valuation, sales incentives and targets.
 - More than one server copy, and separate stock or queues for each branch.
 

@@ -92,9 +92,9 @@ export const Problem = ({ text }: { text: string }) => (text ? <p className="pro
 
 const TONES: Record<string, string> = {
   HOT: 'bad', WARM: 'warn', NEW: 'info', PENDING_APPROVAL: 'warn', APPROVED: 'good', REJECTED: 'bad', DONE: 'good', DELIVERED: 'good', BOOKED: 'good', VERIFIED: 'good',
-  RECEIVED: 'warn', CANCELLED: 'bad', LOST: 'bad', WAITLISTED: 'warn', READY: 'warn', AVAILABLE: 'good', ALLOCATED: 'info', INACTIVE: 'bad', OUT: 'info',
+  RECEIVED: 'warn', CANCELLED: 'bad', LOST: 'bad', WAITLISTED: 'warn', SCHEDULED: 'info', READY: 'warn', AVAILABLE: 'good', ALLOCATED: 'info', INACTIVE: 'bad', OUT: 'info',
 };
-const NAMES: Record<string, string> = { ALLOCATED: 'Allotted', WAITLISTED: 'Waiting for demo car', RECEIVED: 'To verify', PENDING_APPROVAL: 'Waiting for approval', READY: 'Open now' };
+const NAMES: Record<string, string> = { ALLOCATED: 'Allotted', WAITLISTED: 'Waiting for demo car', RECEIVED: 'To verify', PENDING_APPROVAL: 'Discount needs approval', READY: 'Open now' };
 export const Tag = ({ value }: { value: string }) => <span className={`tag ${TONES[value] ?? ''}`}>{NAMES[value] ?? words(value)}</span>;
 
 export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {

@@ -1,11 +1,12 @@
 import { ConflictException, Injectable, Logger, NotFoundException, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, type TestDriveStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import type { AuthenticatedUser } from '../common/types';
-import { bookingScope, leadScope } from './access';
+import { bookingScope, leadScope, SALES_SIDE } from './access';
 import { BookingsService } from './bookings.service';
 import type { CustomerCheckDto, RangeDto } from './dto';
-import { LeadsService } from './leads.service';
+import { endOfToday, LeadsService, startOfToday } from './leads.service';
+import { bosses } from './seniors';
 import { SettingsService } from './settings.service';
 import { STEP_BY_CODE } from './steps.engine';
 import { SYSTEM, type Work, WorkService } from './work.service';
@@ -136,14 +137,14 @@ export class ControlService implements OnModuleInit, OnModuleDestroy {
     });
     for (const lead of late) {
       const title = lead.firstContactAt ? `Follow-up missed: ${lead.name}` : `Nobody has met ${lead.name}`;
-      await w.notify([lead.assignedToId, ...(await this.leads.bosses(w, lead))], 'ALERT', title, `With ${lead.assignedTo.name}`, 'lead', lead.id);
+      await w.notify([lead.assignedToId, ...(await bosses(w, lead))], 'ALERT', title, `With ${lead.assignedTo.name}`, 'lead', lead.id);
       await w.tx.lead.update({ where: { id: lead.id }, data: { escalatedAt: new Date() } });
     }
   }
 
   private async lateSteps(w: Work, hours: number): Promise<void> {
     const late = await w.tx.bookingStep.findMany({
-      where: { status: 'READY', escalatedAt: null, readyAt: { lt: new Date(Date.now() - hours * 3600000) }, code: { notIn: ['ALLOTMENT', 'FEEDBACK'] }, booking: { status: 'ACTIVE', cancelAskedAt: null } },
+      where: { status: 'READY', escalatedAt: null, readyAt: { lt: new Date(Date.now() - hours * 3600000) }, code: { notIn: ['ALLOTMENT', 'FEEDBACK', 'APPROVAL'] }, booking: { status: 'ACTIVE', cancelAskedAt: null } },
       include: { booking: { include: { lead: true } } },
       take: 200,
     });
@@ -154,6 +155,52 @@ export class ControlService implements OnModuleInit, OnModuleDestroy {
       await w.notify([...desk, ...gm], 'ALERT', `Late: ${def.label}, booking ${s.booking.number}`, `${s.booking.lead.name} has waited more than ${hours} hours`, 'booking', s.bookingId);
       await w.tx.bookingStep.update({ where: { id: s.id }, data: { escalatedAt: new Date() } });
     }
+  }
+
+  // ───────────── Dashboards ─────────────
+
+  /** The few numbers each desk looks at first. Each one opens the list behind it. */
+  async dashboard(user: AuthenticatedUser): Promise<Array<{ label: string; count: number; to: string }>> {
+    const tiles: Array<Promise<{ label: string; count: number; to: string }>> = [];
+    const tile = (label: string, to: string, count: Promise<number>) => tiles.push(count.then((n) => ({ label, count: n, to })));
+    const { lead, booking, testDrive, payment, quotation, unmatchedReceipt } = this.prisma;
+    const mine = leadScope(user);
+    const open: Prisma.LeadWhereInput = { stage: { notIn: ['BOOKED', 'DELIVERED', 'LOST'] } };
+    const drive = (label: string, ...status: TestDriveStatus[]) => tile(label, '#/drives', testDrive.count({ where: { lead: mine, status: { in: status } } }));
+    const desk = (code: string) => tile(STEP_BY_CODE.get(code)!.label, '#/bookings', booking.count({ where: { status: 'ACTIVE', steps: { some: { code, status: 'READY' } } } }));
+
+    if (user.role === 'RECEPTION') {
+      tile('Enquiries today', '#/leads/view/today', lead.count({ where: { createdAt: { gte: startOfToday() } } }));
+      tile('Not met yet', '#/leads/view/due', lead.count({ where: { ...open, firstContactAt: null } }));
+    } else if (SALES_SIDE.includes(user.role)) {
+      tile('Enquiries today', '#/leads/view/today', lead.count({ where: { AND: [mine, { createdAt: { gte: startOfToday() } }] } }));
+      tile('To meet or follow up', '#/leads/view/due', lead.count({ where: { AND: [mine, open, { OR: [{ firstContactAt: null }, { nextFollowUpAt: { lte: endOfToday() } }] }] } }));
+      drive('Test drives', 'REQUESTED', 'WAITLISTED', 'SCHEDULED', 'READY', 'OUT');
+      tile('Saved quotations', '#/quotations', quotation.count({ where: { AND: [{ lead: mine }, { lead: open }], status: { in: ['APPROVED', 'PENDING_APPROVAL'] } } }));
+      tile('Running bookings', '#/bookings', booking.count({ where: { AND: [bookingScope(user), { status: 'ACTIVE' }] } }));
+    } else if (user.role === 'TD_COORDINATOR') {
+      drive('Get ready', 'REQUESTED', 'SCHEDULED');
+      drive('Ready, waiting for customer', 'READY');
+      drive('Out now', 'OUT');
+      drive('No demo car', 'WAITLISTED');
+    }
+    if (['ACCOUNTS_MANAGER', 'CASHIER_MANAGER', 'GM', 'OWNER'].includes(user.role)) tile('Payments to confirm', '#/money', payment.count({ where: { status: 'RECEIVED' } }));
+    if (user.role === 'ACCOUNTS_MANAGER') {
+      tile('Refunds to pay', '#/money', booking.count({ where: { status: 'CANCELLED', refundDue: { gt: 0 }, refundedAt: null } }));
+      tile('Unclaimed money', '#/money', unmatchedReceipt.count({ where: { resolvedAt: null } }));
+      desk('INVOICE');
+    }
+    if (user.role === 'CASHIER_MANAGER') desk('FULL_PAYMENT');
+    if (user.role === 'FINANCE_MANAGER') desk('LOAN');
+    if (user.role === 'ACCESSORIES_MANAGER') ['ACCESSORY_ORDER', 'ACCESSORY_FIT'].forEach(desk);
+    if (user.role === 'PDI_MANAGER') ['PDI', 'FINAL_CHECK'].forEach(desk);
+    if (user.role === 'INSURANCE_EXEC') desk('INSURANCE');
+    if (user.role === 'RTO_EXEC') desk('REGISTRATION');
+    if (user.role === 'CRM_EXEC') {
+      tile('Customers to ask', '#/checks', this.dueWhere(this.prisma).then((where) => lead.count({ where })));
+      tile('Feedback calls', '#/bookings/view/delivered', booking.count({ where: { status: 'DELIVERED', steps: { some: { code: 'FEEDBACK', status: 'READY' } } } }));
+    }
+    return Promise.all(tiles);
   }
 
   // ───────────── Reports ─────────────

@@ -331,6 +331,7 @@ enum TestDriveStatus {
   REQUESTED
   WAITLISTED
   SCHEDULED
+  READY
   OUT
   DONE
   CANCELLED
@@ -467,11 +468,12 @@ model Lead {
   createdAt      DateTime      @default(now()) @map("created_at")
   updatedAt      DateTime      @updatedAt @map("updated_at")
 
-  assignedTo User           @relation(fields: [assignedToId], references: [id])
+  assignedTo User               @relation(fields: [assignedToId], references: [id])
   activities LeadActivity[]
   testDrives TestDrive[]
   quotations Quotation[]
   bookings   Booking[]
+  documents  CustomerDocument[]
 
   @@index([mobile])
   @@index([assignedToId, stage])
@@ -631,7 +633,8 @@ model Payment {
   rejectReason   String?       @map("reject_reason")
   createdAt      DateTime      @default(now()) @map("created_at")
 
-  booking Booking @relation(fields: [bookingId], references: [id])
+  booking Booking           @relation(fields: [bookingId], references: [id])
+  proof   CustomerDocument?
 
   @@index([status])
   @@map("payments")
@@ -653,4 +656,24 @@ model UnmatchedReceipt {
 
   @@index([resolvedAt])
   @@map("unmatched_receipts")
+}
+
+/// Papers and payment proofs. Kept in the database so one backup covers everything.
+model CustomerDocument {
+  id             String   @id @default(uuid())
+  leadId         String   @map("lead_id")
+  paymentId      String?  @unique @map("payment_id")
+  kind           String
+  mime           String
+  size           Int
+  content        Bytes
+  uploadedById   String   @map("uploaded_by_id")
+  uploadedByName String   @map("uploaded_by_name")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  lead    Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  payment Payment? @relation(fields: [paymentId], references: [id])
+
+  @@index([leadId])
+  @@map("customer_documents")
 }

@@ -3,11 +3,13 @@ import { type Lead, Prisma, type VehicleType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { PaginatedResult } from '../common/dto/pagination';
 import type { AuthenticatedUser } from '../common/types';
-import { isBoss, leadScope } from './access';
+import { documentKindsFor, isBoss, leadScope } from './access';
+import { DOCUMENT_FIELDS } from './documents.service';
 import type {
-  CreateLeadDto, CreateQuotationDto, DecisionDto, DriveInDto, DriveOutDto, FollowUpDto, ListDto, LostDto, RequestDriveDto, ScheduleDriveDto,
+  CreateLeadDto, CreateQuotationDto, DriveInDto, DriveOutDto, FollowUpDto, ListDto, LostDto, RequestDriveDto, ReadyDriveDto, ScheduleDriveDto,
 } from './dto';
 import { calculateQuote, type PriceLine, PricingError } from './pricing.engine';
+import { bosses } from './seniors';
 import { SettingsService } from './settings.service';
 import { type Work, WorkService } from './work.service';
 
@@ -32,6 +34,7 @@ export class LeadsService {
     if (q) and.push({ OR: [{ name: { contains: q, mode: 'insensitive' } }, { mobile: { contains: q } }, ...(/^\d{1,8}$/.test(q) ? [{ number: Number(q) }] : [])] });
     const open: Prisma.LeadWhereInput = { stage: { notIn: ['BOOKED', 'DELIVERED', 'LOST'] } };
     if (query.view === 'due') and.push(open, { OR: [{ nextFollowUpAt: { lte: endOfToday() } }, { firstContactAt: null }] });
+    else if (query.view === 'today') and.push({ createdAt: { gte: startOfToday() } });
     else if (query.view === 'lost') and.push({ stage: 'LOST' });
     else if (query.view === 'won') and.push({ stage: { in: ['BOOKED', 'DELIVERED'] } });
     else if (query.view !== 'all' && !q) and.push(open);
@@ -61,6 +64,7 @@ export class LeadsService {
         testDrives: { orderBy: { createdAt: 'desc' }, include: { unit: { select: { vin: true, variant: true } } } },
         quotations: { orderBy: { version: 'desc' } },
         bookings: { orderBy: { createdAt: 'desc' }, select: { id: true, number: true, status: true } },
+        documents: { where: documentKindsFor(user.role) === 'ALL' ? {} : { id: '' }, orderBy: { createdAt: 'asc' }, select: DOCUMENT_FIELDS },
       },
     });
     if (!lead) throw new NotFoundException('Enquiry not found');
@@ -185,15 +189,15 @@ export class LeadsService {
       const lead = await this.forWork(w, user, id);
       await w.tx.lead.update({ where: { id }, data: { stage: 'LOST', lostReason: dto.reason, lostTo: dto.lostTo ?? null, nextFollowUpAt: null } });
       await w.finish(['FIRST_CONTACT', 'FOLLOW_UP', 'MAKE_QUOTATION'], id, 'CANCELLED');
-      const drives = await w.tx.testDrive.findMany({ where: { leadId: id, status: { in: ['REQUESTED', 'WAITLISTED', 'SCHEDULED'] } } });
-      for (const d of drives) await w.finish(['PLAN_DRIVE', 'GIVE_DRIVE'], d.id, 'CANCELLED');
+      const drives = await w.tx.testDrive.findMany({ where: { leadId: id, status: { in: ['REQUESTED', 'WAITLISTED', 'SCHEDULED', 'READY'] } } });
+      for (const d of drives) await w.finish(['PREPARE_DRIVE', 'GIVE_DRIVE'], d.id, 'CANCELLED');
       await w.tx.testDrive.updateMany({ where: { id: { in: drives.map((d) => d.id) } }, data: { status: 'CANCELLED' } });
       const quotes = await w.tx.quotation.findMany({ where: { leadId: id, status: 'PENDING_APPROVAL' } });
       for (const q of quotes) await w.finish('APPROVE_QUOTE', q.id, 'CANCELLED');
       await w.tx.quotation.updateMany({ where: { leadId: id, status: { in: ['PENDING_APPROVAL', 'APPROVED'] } }, data: { status: 'SUPERSEDED' } });
       await w.leadLog(id, 'LOST', [dto.reason, dto.lostTo && `Went to ${dto.lostTo}`].filter(Boolean).join('. '));
       await w.record('lead.lost', 'lead', id, { reason: dto.reason });
-      await w.notify(await this.bosses(w, lead), 'INFO', `Lost: ${lead.name}`, `${dto.reason}. Marked by ${user.name}`, 'lead', id);
+      await w.notify(await bosses(w, lead), 'INFO', `Lost: ${lead.name}`, `${dto.reason}. Marked by ${user.name}`, 'lead', id);
       return { id };
     });
   }
@@ -221,18 +225,11 @@ export class LeadsService {
     });
   }
 
-  /** Team leader and the EV or PV manager for a customer. */
-  async bosses(w: Work, lead: Pick<Lead, 'assignedToId' | 'vehicleType' | 'branchId'>): Promise<string[]> {
-    const sales = await w.tx.user.findUnique({ where: { id: lead.assignedToId } });
-    const managers = await w.usersWithRole([lead.vehicleType === 'EV' ? 'EV_MANAGER' : 'PV_MANAGER'], lead.branchId);
-    return [sales?.teamLeaderId ?? '', ...managers.map((m) => m.id)].filter(Boolean);
-  }
-
   // ───────────── Test drives ─────────────
 
-  async drives() {
+  async drives(user: AuthenticatedUser) {
     const drives = await this.prisma.testDrive.findMany({
-      where: { OR: [{ status: { in: ['REQUESTED', 'WAITLISTED', 'SCHEDULED', 'OUT'] } }, { inAt: { gte: startOfToday() } }] },
+      where: { lead: leadScope(user), OR: [{ status: { in: ['REQUESTED', 'WAITLISTED', 'SCHEDULED', 'READY', 'OUT'] } }, { inAt: { gte: startOfToday() } }] },
       orderBy: [{ scheduledAt: 'asc' }, { createdAt: 'asc' }],
       include: {
         lead: { select: { id: true, name: true, mobile: true, assignedTo: { select: { name: true } } } },
@@ -249,7 +246,7 @@ export class LeadsService {
   async requestDrive(user: AuthenticatedUser, leadId: string, dto: RequestDriveDto) {
     return this.work.run(user, async (w) => {
       const lead = await this.forWork(w, user, leadId);
-      const live = await w.tx.testDrive.findFirst({ where: { leadId, status: { in: ['REQUESTED', 'WAITLISTED', 'SCHEDULED', 'OUT'] } } });
+      const live = await w.tx.testDrive.findFirst({ where: { leadId, status: { in: ['REQUESTED', 'WAITLISTED', 'SCHEDULED', 'READY', 'OUT'] } } });
       if (live) throw new ConflictException('A test drive is already in progress for this customer');
       const demo = await w.tx.inventoryUnit.count({ where: { status: 'DEMO', model: same(lead.model), fuel: same(lead.fuel) } });
       const drive = await w.tx.testDrive.create({
@@ -261,7 +258,7 @@ export class LeadsService {
       });
       await w.leadLog(leadId, 'TEST_DRIVE', demo > 0 ? 'Requested' : 'No demo car now. Put on the waiting list');
       await w.record('test_drive.requested', 'test_drive', drive.id, { status: drive.status });
-      if (demo > 0) await this.askPlan(w, drive.id, lead);
+      if (demo > 0) await this.askPlan(w, drive.id, lead, drive.preferredAt);
       else {
         const desk = await w.usersWithRole(['TD_COORDINATOR'], lead.branchId);
         await w.notify(desk.map((d) => d.id), 'ALERT', `No demo car: ${lead.model} ${lead.fuel}`, `${lead.name} is waiting for a test drive`, 'test_drive', drive.id);
@@ -270,10 +267,10 @@ export class LeadsService {
     });
   }
 
-  private async askPlan(w: Work, driveId: string, lead: Pick<Lead, 'name' | 'model' | 'fuel' | 'branchId'>): Promise<void> {
+  private async askPlan(w: Work, driveId: string, lead: Pick<Lead, 'name' | 'model' | 'fuel' | 'branchId'>, at: Date | null): Promise<void> {
     const desk = await w.usersWithRole(['TD_COORDINATOR'], lead.branchId);
     await w.assign(desk.map((d) => d.id), {
-      type: 'PLAN_DRIVE', title: `Plan a test drive for ${lead.name}`, description: `${lead.model} ${lead.fuel}`, entityType: 'test_drive', entityId: driveId, priority: 'HIGH',
+      type: 'PREPARE_DRIVE', title: `Get ${lead.model} ${lead.fuel} ready for ${lead.name}`, description: at ? `For ${at.toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}` : 'The customer is waiting', dueAt: at, entityType: 'test_drive', entityId: driveId, priority: 'HIGH',
     });
   }
 
@@ -284,9 +281,16 @@ export class LeadsService {
       const demo = await w.tx.inventoryUnit.count({ where: { status: 'DEMO', model: same(d.model), fuel: same(d.fuel) } });
       if (demo === 0) continue;
       await w.tx.testDrive.update({ where: { id: d.id }, data: { status: 'REQUESTED' } });
-      await this.askPlan(w, d.id, d.lead);
+      await this.askPlan(w, d.id, d.lead, d.preferredAt);
       await w.notify([d.lead.assignedToId], 'INFO', `Demo car ready for ${d.lead.name}`, `${d.model} ${d.fuel}`, 'lead', d.leadId);
     }
+  }
+
+  /** The customer's own salesperson, their seniors, or the test drive desk. */
+  private async mayDrive(user: AuthenticatedUser, lead: Lead): Promise<void> {
+    if (user.role === 'TD_COORDINATOR') return;
+    const seen = await this.prisma.lead.count({ where: { AND: [{ id: lead.id }, leadScope(user)] } });
+    if (seen === 0) throw new NotFoundException('Test drive not found');
   }
 
   private async drive(w: Work, id: string, ...allowed: string[]) {
@@ -316,12 +320,9 @@ export class LeadsService {
       });
       if (clash) throw new ConflictException('This demo car is already booked around that time');
       await w.tx.testDrive.update({ where: { id }, data: { status: 'SCHEDULED', unitId: unit.id, scheduledAt: at } });
-      await w.finish('PLAN_DRIVE', id);
-      await w.finish('GIVE_DRIVE', id, 'CANCELLED');
-      const desk = await w.usersWithRole(['TD_COORDINATOR'], d.lead.branchId);
-      await w.assign(desk.map((u) => u.id), {
-        type: 'GIVE_DRIVE', title: `Test drive: ${d.lead.name}`, description: `${unit.model} ${unit.variant}`, entityType: 'test_drive', entityId: id, dueAt: at,
-      });
+      // The desk still has to get the car ready, now at the new time.
+      await w.finish('PREPARE_DRIVE', id, 'CANCELLED');
+      await this.askPlan(w, id, d.lead, at);
       await w.leadLog(d.leadId, 'TEST_DRIVE', 'Scheduled');
       await w.record('test_drive.scheduled', 'test_drive', id, { unitId: unit.id, at: at.toISOString() });
       await w.notify([d.lead.assignedToId], 'INFO', `Test drive fixed for ${d.lead.name}`, `${unit.model} ${unit.variant}`, 'lead', d.leadId);
@@ -329,9 +330,33 @@ export class LeadsService {
     });
   }
 
+  /** The coordinator hands the car over: the salesperson is told at once. */
+  async driveReady(user: AuthenticatedUser, id: string, dto: ReadyDriveDto) {
+    return this.work.run(user, async (w) => {
+      const d = await this.drive(w, id, 'REQUESTED', 'WAITLISTED', 'SCHEDULED');
+      await w.tx.$queryRaw`SELECT id FROM inventory_units WHERE id = ${dto.unitId} FOR UPDATE`;
+      const unit = await w.tx.inventoryUnit.findUnique({ where: { id: dto.unitId } });
+      if (!unit || unit.status !== 'DEMO') throw new BadRequestException('Choose a demo car');
+      if (unit.model.toLowerCase() !== d.model.toLowerCase() || unit.fuel.toLowerCase() !== d.fuel.toLowerCase()) {
+        throw new BadRequestException(`The customer asked for ${d.model} ${d.fuel}`);
+      }
+      const other = await w.tx.testDrive.findFirst({ where: { id: { not: id }, unitId: unit.id, status: { in: ['READY', 'OUT'] } }, include: { lead: true } });
+      if (other) throw new ConflictException(`This demo car is with ${other.lead.name} now`);
+      await w.tx.testDrive.update({ where: { id }, data: { status: 'READY', unitId: unit.id } });
+      await w.finish('PREPARE_DRIVE', id);
+      await w.assign([d.lead.assignedToId], {
+        type: 'GIVE_DRIVE', title: `Car ready: take ${d.lead.name} for the test drive`, description: `${unit.model} ${unit.variant}, ${unit.colour}`, entityType: 'test_drive', entityId: id, priority: 'HIGH',
+      });
+      await w.leadLog(d.leadId, 'TEST_DRIVE', 'Car ready');
+      await w.record('test_drive.ready', 'test_drive', id, { unitId: unit.id });
+      return { id };
+    });
+  }
+
   async driveOut(user: AuthenticatedUser, id: string, dto: DriveOutDto) {
     return this.work.run(user, async (w) => {
-      const d = await this.drive(w, id, 'SCHEDULED');
+      const d = await this.drive(w, id, 'READY');
+      await this.mayDrive(user, d.lead);
       await w.tx.$queryRaw`SELECT id FROM inventory_units WHERE id = ${d.unitId} FOR UPDATE`;
       const out = await w.tx.testDrive.findFirst({ where: { unitId: d.unitId, status: 'OUT' } });
       if (out) throw new ConflictException('This demo car is already out');
@@ -351,10 +376,13 @@ export class LeadsService {
   async driveIn(user: AuthenticatedUser, id: string, dto: DriveInDto) {
     return this.work.run(user, async (w) => {
       const d = await this.drive(w, id, 'OUT');
+      await this.mayDrive(user, d.lead);
       if (dto.kmIn < (d.kmOut ?? 0)) throw new BadRequestException(`Kilometres cannot be less than ${d.kmOut}, the reading when it left`);
       await w.tx.testDrive.update({ where: { id }, data: { status: 'DONE', inAt: new Date(), kmIn: dto.kmIn, feedback: dto.feedback } });
       await w.finish('GIVE_DRIVE', id);
       await w.leadLog(d.leadId, 'TEST_DRIVE', `Given. ${dto.feedback}`);
+      const desk = await w.usersWithRole(['TD_COORDINATOR'], d.lead.branchId);
+      await w.notify(desk.map((u) => u.id), 'INFO', `Demo car back: ${d.model} ${d.fuel}`, `${d.lead.name}, ${dto.kmIn} km`, 'test_drive', id);
       await w.record('test_drive.done', 'test_drive', id, { km: dto.kmIn - (d.kmOut ?? 0) });
       if (['NEW', 'CONTACTED'].includes(d.lead.stage)) {
         await w.tx.lead.update({ where: { id: d.leadId }, data: { stage: 'TEST_DRIVEN', firstContactAt: d.lead.firstContactAt ?? new Date() } });
@@ -369,10 +397,10 @@ export class LeadsService {
 
   async cancelDrive(user: AuthenticatedUser, id: string, reason: string) {
     return this.work.run(user, async (w) => {
-      const d = await this.drive(w, id, 'REQUESTED', 'WAITLISTED', 'SCHEDULED');
+      const d = await this.drive(w, id, 'REQUESTED', 'WAITLISTED', 'SCHEDULED', 'READY');
       if (user.role !== 'TD_COORDINATOR') await this.forWork(w, user, d.leadId, true);
       await w.tx.testDrive.update({ where: { id }, data: { status: 'CANCELLED' } });
-      await w.finish(['PLAN_DRIVE', 'GIVE_DRIVE'], id, 'CANCELLED');
+      await w.finish(['PREPARE_DRIVE', 'GIVE_DRIVE'], id, 'CANCELLED');
       await w.leadLog(d.leadId, 'TEST_DRIVE', `Cancelled. ${reason}`);
       await w.record('test_drive.cancelled', 'test_drive', id, {}, reason);
       await w.notify([d.lead.assignedToId], 'INFO', `Test drive cancelled: ${d.lead.name}`, reason, 'lead', d.leadId);
@@ -442,63 +470,44 @@ export class LeadsService {
         data: { stage: 'QUOTED', model: item.model, fuel: item.fuel, variant: item.variant, colour: q.colour, vehicleType: item.vehicleType, firstContactAt: lead.firstContactAt ?? new Date() },
       });
       await w.finish(['MAKE_QUOTATION', 'FIRST_CONTACT'], leadId);
-      await w.leadLog(leadId, 'QUOTATION', `Version ${version}, ₹${breakdown.total.toLocaleString('en-IN')}${allowed ? '' : ', waiting for discount approval'}`);
+      await w.leadLog(leadId, 'QUOTATION', `Version ${version}, ₹${breakdown.total.toLocaleString('en-IN')}${allowed ? '' : ', discount needs approval when booked'}`);
       await w.record('quotation.created', 'quotation', q.id, { total: breakdown.total, additionalDiscount: extra, status: q.status });
-      if (!allowed) {
-        await w.assign(await this.approvers(w, { ...lead, vehicleType: item.vehicleType }, extra, user.id), {
-          type: 'APPROVE_QUOTE',
-          title: `Approve ₹${extra.toLocaleString('en-IN')} extra discount`,
-          description: `${lead.name}, ${item.model} ${item.variant}. Asked by ${user.name}`,
-          entityType: 'quotation', entityId: q.id, priority: 'HIGH',
-        });
-      }
       return { id: q.id, status: q.status, total: breakdown.total };
     });
   }
 
-  /** The nearest person whose limit covers the discount; the GM if nobody's does. */
-  private async approvers(w: Work, lead: Lead, amount: number, askerId: string): Promise<string[]> {
-    const ids = await this.bosses(w, lead);
-    const people = await w.tx.user.findMany({ where: { id: { in: ids }, status: 'ACTIVE' } });
-    const able = people.filter((p) => p.id !== askerId && Number(p.discountCap ?? 0) >= amount);
-    const leader = able.find((p) => p.role === 'TL');
-    if (leader) return [leader.id];
-    if (able.length > 0) return able.map((p) => p.id);
-    return (await w.usersWithRole(['GM', 'OWNER'])).map((g) => g.id);
+  /** Saved quotations, newest version only. Search by mobile to find a customer's. */
+  async listQuotations(user: AuthenticatedUser, query: ListDto) {
+    const q = query.q?.trim();
+    const where: Prisma.QuotationWhereInput = {
+      AND: [
+        { lead: leadScope(user) },
+        { status: { in: ['APPROVED', 'PENDING_APPROVAL'] } },
+        q ? { lead: { OR: [{ mobile: { contains: q } }, { name: { contains: q, mode: 'insensitive' } }] } } : {},
+        query.view === 'all' ? {} : { lead: { stage: { notIn: ['BOOKED', 'DELIVERED', 'LOST'] } } },
+      ],
+    };
+    const [rows, total] = await this.prisma.$transaction([
+      this.prisma.quotation.findMany({
+        where, orderBy: { createdAt: 'desc' }, skip: (query.page - 1) * PAGE, take: PAGE,
+        select: {
+          id: true, number: true, version: true, model: true, fuel: true, variant: true, colour: true, total: true, status: true, validUntil: true, createdAt: true,
+          lead: { select: { id: true, name: true, mobile: true, stage: true, assignedTo: { select: { name: true } } } },
+        },
+      }),
+      this.prisma.quotation.count({ where }),
+    ]);
+    return PaginatedResult.of(rows, total, query.page, PAGE);
   }
 
   async getQuotation(user: AuthenticatedUser, id: string) {
     const q = await this.prisma.quotation.findFirst({
       where: { id, lead: leadScope(user) },
-      include: { lead: { select: { id: true, name: true, mobile: true, email: true, address: true, assignedTo: { select: { name: true } } } } },
+      include: { bookings: { where: { status: { not: 'CANCELLED' } }, select: { id: true, number: true, steps: { where: { code: 'APPROVAL' }, select: { status: true } } } }, lead: { select: { id: true, name: true, mobile: true, stage: true, email: true, address: true, assignedTo: { select: { name: true } } } } },
     });
     if (!q) throw new NotFoundException('Quotation not found');
     return { ...q, settings: await this.settings.get() };
   }
-
-  async decideQuote(user: AuthenticatedUser, id: string, dto: DecisionDto) {
-    return this.work.run(user, async (w) => {
-      await w.tx.$queryRaw`SELECT id FROM quotations WHERE id = ${id} FOR UPDATE`;
-      const q = await w.tx.quotation.findFirst({ where: { id, lead: leadScope(user) }, include: { lead: true } });
-      if (!q) throw new NotFoundException('Quotation not found');
-      if (q.status !== 'PENDING_APPROVAL') throw new ConflictException('This quotation has already been decided');
-      const me = await w.tx.user.findUniqueOrThrow({ where: { id: user.id } });
-      if (q.createdById === user.id && !isBoss(user)) throw new ForbiddenException('Someone else must approve your own request');
-      if (!isBoss(user) && Number(me.discountCap ?? 0) < Number(q.additionalDiscount)) throw new ForbiddenException('This discount is above your limit');
-      if (!dto.approve && !dto.note?.trim()) throw new BadRequestException('Give a reason for refusing');
-      await w.tx.quotation.update({
-        where: { id },
-        data: { status: dto.approve ? 'APPROVED' : 'REJECTED', decidedByName: user.name, decisionNote: dto.note ?? null },
-      });
-      await w.finish('APPROVE_QUOTE', id);
-      const word = dto.approve ? 'approved' : 'refused';
-      await w.leadLog(q.leadId, 'QUOTATION', `Discount ${word}${dto.note ? `. ${dto.note}` : ''}`);
-      await w.record(`quotation.${word}`, 'quotation', id, {}, dto.note);
-      await w.notify([q.createdById, q.lead.assignedToId], 'APPROVAL', `Discount ${word}: ${q.lead.name}`, dto.note ?? '', 'lead', q.leadId);
-      return { id };
-    });
-  }
-
 }
 
 export function startOfToday(): Date {

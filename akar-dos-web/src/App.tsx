@@ -6,7 +6,7 @@ import { Bookings, BookingPage } from './screens/Bookings';
 import { Checks, Money, Reports } from './screens/Control';
 import { Leads, LeadPage, NewLead } from './screens/Leads';
 import { Login } from './screens/Login';
-import { QuotationPage, QuoteBuilder } from './screens/Quotations';
+import { QuotationPage, Quotations, QuoteBuilder } from './screens/Quotations';
 import { Imports, Settings, Staff } from './screens/Setup';
 import { Drives, Stock } from './screens/Yard';
 
@@ -16,7 +16,8 @@ const SALES: Role[] = [...MANAGERS, 'TL', 'SALES'];
 const NAV: Array<{ to: string; label: string; roles?: Role[] }> = [
   { to: '#/', label: 'Today' },
   { to: '#/leads', label: 'Enquiries', roles: [...SALES, 'RECEPTION', 'CRM_EXEC'] },
-  { to: '#/drives', label: 'Test drives', roles: [...MANAGERS, 'TL', 'TD_COORDINATOR'] },
+  { to: '#/quotations', label: 'Quotations', roles: SALES },
+  { to: '#/drives', label: 'Test drives', roles: [...SALES, 'TD_COORDINATOR'] },
   { to: '#/bookings', label: 'Bookings', roles: [...SALES, 'FINANCE_MANAGER', 'CASHIER_MANAGER', 'ACCOUNTS_MANAGER', 'ACCESSORIES_MANAGER', 'PDI_MANAGER', 'INSURANCE_EXEC', 'RTO_EXEC', 'CRM_EXEC'] },
   { to: '#/money', label: 'Money', roles: [...BOSS, 'CASHIER_MANAGER', 'ACCOUNTS_MANAGER'] },
   { to: '#/stock', label: 'Stock', roles: [...SALES, 'ACCOUNTS_MANAGER', 'PDI_MANAGER', 'TD_COORDINATOR'] },
@@ -105,9 +106,9 @@ function Route({ hash }: { hash: string }) {
     case '': return <Today />;
     case 'alerts': return <Alerts />;
     case 'me': return <Me />;
-    case 'leads': return id === 'new' ? <NewLead /> : id && extra === 'quote' ? <QuoteBuilder leadId={id} /> : id ? <LeadPage id={id} /> : <Leads />;
-    case 'quotations': return <QuotationPage id={id} />;
-    case 'bookings': return id ? <BookingPage id={id} /> : <Bookings />;
+    case 'leads': return id === 'view' ? <Leads key={extra} start={extra} /> : id === 'new' ? <NewLead /> : id && extra === 'quote' ? <QuoteBuilder leadId={id} /> : id ? <LeadPage id={id} /> : <Leads />;
+    case 'quotations': return id ? <QuotationPage id={id} /> : <Quotations />;
+    case 'bookings': return id === 'view' ? <Bookings key={extra} start={extra} /> : id ? <BookingPage id={id} /> : <Bookings />;
     case 'drives': return <Drives />;
     case 'stock': return <Stock />;
     case 'money': return <Money />;
@@ -136,6 +137,7 @@ interface Task { id: string; title: string; description: string | null; dueAt: s
 function Today() {
   const user = useUser();
   const { data, error, reload } = useLoad<{ actionRequired: Task[]; overdue: Task[]; dueToday: Task[]; completedToday: Task[] }>('/tasks/my-work');
+  const tiles = useLoad<Array<{ label: string; count: number; to: string }>>('/dashboard').data;
   if (!data) return <Page title="Today"><Loader error={error} onRetry={reload} /></Page>;
   const now = new Date().toISOString();
   const late = [...data.overdue, ...data.dueToday.filter((t) => t.dueAt! < now)];
@@ -159,6 +161,7 @@ function Today() {
   const none = late.length + today.length + open.length + later.length === 0;
   return (
     <Page title={`Hello, ${user.name.split(' ')[0]}`} action={['SALES', 'RECEPTION', 'TL', 'GM', 'OWNER'].includes(user.role) ? <a className="btn main" href="#/leads/new">New enquiry</a> : null}>
+      {tiles?.length ? <div className="tiles">{tiles.map((t) => <a key={t.label} href={t.to}><b>{t.count}</b><span>{t.label}</span></a>)}</div> : null}
       {none ? <Empty>Nothing is waiting for you. New work appears here by itself.</Empty> : null}
       {list('Late', late, 'late')}
       {list('Waiting for you', open, 'due')}

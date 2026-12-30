@@ -35,7 +35,7 @@ describe('quotation maths', () => {
 });
 
 describe('booking steps', () => {
-  const facts: StepFacts = { loan: false, carAllotted: true, fullyPaid: true, hasAccessories: true };
+  const facts: StepFacts = { loan: false, approved: true, proofGiven: true, carAllotted: true, fullyPaid: true, hasAccessories: true };
 
   it('lists every step after the ones it needs', () => {
     const seen = new Set<string>();
@@ -45,9 +45,14 @@ describe('booking steps', () => {
     }
   });
 
-  it('starts documents and accessories together, and waits for a car', () => {
-    const s = resolveSteps({}, { ...facts, carAllotted: false, fullyPaid: false });
-    expect([s.DOCUMENTS, s.ACCESSORY_ORDER, s.ALLOTMENT]).toEqual(['READY', 'READY', 'READY']);
+  it('goes papers, approval, payment proof, then car', () => {
+    const none = { ...facts, approved: false, proofGiven: false, carAllotted: false, fullyPaid: false };
+    const four = (s: Record<string, StepStatus>) => [s.DOCUMENTS, s.APPROVAL, s.BOOKING_PROOF, s.ALLOTMENT, s.ACCESSORY_ORDER];
+    expect(four(resolveSteps({}, none))).toEqual(['READY', 'LOCKED', 'LOCKED', 'LOCKED', 'LOCKED']);
+    expect(four(resolveSteps({ DOCUMENTS: 'DONE' }, none))).toEqual(['DONE', 'READY', 'LOCKED', 'LOCKED', 'LOCKED']);
+    expect(four(resolveSteps({ DOCUMENTS: 'DONE' }, { ...none, approved: true }))).toEqual(['DONE', 'DONE', 'READY', 'LOCKED', 'READY']);
+    const s = resolveSteps({ DOCUMENTS: 'DONE' }, { ...none, approved: true, proofGiven: true });
+    expect(s.ALLOTMENT).toBe('READY');
     expect([s.PDI, s.INVOICE, s.DELIVERY]).toEqual(['LOCKED', 'LOCKED', 'LOCKED']);
   });
 
@@ -76,7 +81,7 @@ describe('booking steps', () => {
 
   it('checks the form of each step', () => {
     const docs = STEP_BY_CODE.get('DOCUMENTS')!;
-    const good = { nameOnPapers: 'A', addressProof: 'Voter card', termsAccepted: true };
+    const good = { nameOnPapers: 'A', termsAccepted: true };
     expect(validateStepData(docs, good)).toBeNull();
     expect(validateStepData(docs, { ...good, pan: 'abc' })).toContain('PAN');
     expect(validateStepData(docs, { ...good, termsAccepted: false })).toContain('confirm');

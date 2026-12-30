@@ -7,6 +7,12 @@ export const BOSS: UserRole[] = ['OWNER', 'GM'];
 
 export const isBoss = (u: { role: UserRole }): boolean => BOSS.includes(u.role);
 
+/** Customer papers are for the desks that need them; the cashier sees payment proofs only. */
+export function documentKindsFor(role: UserRole): 'ALL' | 'PROOF' | 'NONE' {
+  if ([...SALES_SIDE, 'ACCOUNTS_MANAGER', 'FINANCE_MANAGER', 'INSURANCE_EXEC', 'RTO_EXEC'].includes(role)) return 'ALL';
+  return role === 'CASHIER_MANAGER' ? 'PROOF' : 'NONE';
+}
+
 /** Which enquiries a person may see. */
 export function leadScope(user: Pick<AuthenticatedUser, 'id' | 'role'>): Prisma.LeadWhereInput {
   switch (user.role) {

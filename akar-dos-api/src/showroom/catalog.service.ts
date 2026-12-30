@@ -4,8 +4,9 @@ import { PrismaService } from '../prisma/prisma.service';
 import { PasswordService } from '../auth/password.service';
 import type { AuthenticatedUser } from '../common/types';
 import type { PriceLine } from './pricing.engine';
-import { BookingsService } from './bookings.service';
+import { BookingsService, listOf } from './bookings.service';
 import { LeadsService } from './leads.service';
+import { SettingsService } from './settings.service';
 import { WorkService } from './work.service';
 
 export type ImportKind = 'stock' | 'prices' | 'accessories' | 'staff' | 'leads';
@@ -79,6 +80,7 @@ export class CatalogService {
     private readonly passwords: PasswordService,
     private readonly bookings: BookingsService,
     private readonly leads: LeadsService,
+    private readonly settings: SettingsService,
   ) {}
 
   /** Everything the dropdowns need. */
@@ -99,6 +101,7 @@ export class CatalogService {
       staff,
       stock: units.map(({ _count, ...u }) => ({ ...u, count: _count })),
       cars: await this.cars(),
+      bookingDocuments: listOf((await this.settings.get()).bookingDocuments),
     };
   }
 

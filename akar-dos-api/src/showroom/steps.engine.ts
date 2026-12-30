@@ -44,18 +44,19 @@ const BEFORE_DELIVERY: StepDef[] = [
     fields: [
       text('nameOnPapers', 'Full name for invoice and RC'),
       text('pan', 'PAN', { required: false, pattern: '^[A-Z]{5}[0-9]{4}[A-Z]$', hint: 'Like ABCDE1234F' }),
-      text('addressProof', 'Address proof seen', { hint: 'Type of document, not its number' }),
       text('gstin', 'GST number, if a company', { required: false }),
       check('termsAccepted', 'Customer accepted the booking and cancellation terms'),
     ],
   },
-  { code: 'ACCESSORY_ORDER', label: 'Accessories chosen', roles: ['ACCESSORIES_MANAGER'], needs: [], fields: [] },
-  { code: 'ALLOTMENT', label: 'Car allotted', roles: [], needs: [], auto: true, fields: [] },
+  { code: 'APPROVAL', label: 'Price approved', roles: [], needs: ['DOCUMENTS'], auto: true, fields: [] },
+  { code: 'BOOKING_PROOF', label: 'Booking payment proof', roles: ['SALES'], needs: ['APPROVAL'], auto: true, fields: [] },
+  { code: 'ACCESSORY_ORDER', label: 'Accessories chosen', roles: ['ACCESSORIES_MANAGER'], needs: ['APPROVAL'], fields: [] },
+  { code: 'ALLOTMENT', label: 'Car allotted', roles: [], needs: ['BOOKING_PROOF'], auto: true, fields: [] },
   {
     code: 'LOAN',
     label: 'Loan approved',
     roles: ['FINANCE_MANAGER'],
-    needs: ['DOCUMENTS'],
+    needs: ['APPROVAL'],
     loanOnly: true,
     fields: [
       text('bank', 'Bank'),
@@ -191,6 +192,10 @@ export const STEP_BY_CODE = new Map(STEPS.map((s) => [s.code, s]));
 
 export interface StepFacts {
   loan: boolean;
+  /** The price was within the salesperson's limit, or a senior has approved it. */
+  approved: boolean;
+  /** Some money is recorded and Accounts has not rejected it. */
+  proofGiven: boolean;
   carAllotted: boolean;
   fullyPaid: boolean;
   /** False once Accessories confirmed the customer wants none. */
@@ -207,6 +212,10 @@ export function resolveSteps(current: Record<string, StepStatus>, facts: StepFac
       next[step.code] = 'SKIPPED';
     } else if (!step.needs.every(finished)) {
       next[step.code] = 'LOCKED';
+    } else if (step.code === 'APPROVAL') {
+      next[step.code] = facts.approved ? 'DONE' : 'READY';
+    } else if (step.code === 'BOOKING_PROOF') {
+      next[step.code] = facts.proofGiven ? 'DONE' : 'READY';
     } else if (step.code === 'ALLOTMENT') {
       next[step.code] = facts.carAllotted ? 'DONE' : 'READY';
     } else if (step.code === 'FULL_PAYMENT') {

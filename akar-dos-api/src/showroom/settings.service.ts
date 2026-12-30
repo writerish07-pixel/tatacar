@@ -21,6 +21,8 @@ export const DEFAULT_SETTINGS = {
   /** PAN is compulsory for a car above this price. */
   panAbove: 500000,
   cancellationCharge: 0,
+  /** Papers that must be uploaded before a booking moves on, separated by commas. */
+  bookingDocuments: 'PAN card, Address proof, Customer photo',
   /** Off: a car waits until the bank's money is verified. */
   deliverOnBankOrder: false,
   firstContactMinutes: 30,

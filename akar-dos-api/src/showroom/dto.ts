@@ -46,6 +46,9 @@ export class ScheduleDriveDto {
   @IsUUID() unitId!: string;
   @IsDateString() scheduledAt!: string;
 }
+export class ReadyDriveDto {
+  @IsUUID() unitId!: string;
+}
 export class DriveOutDto {
   @IsString() @MinLength(6) @MaxLength(30) licenceNo!: string;
   @IsInt() @Min(0) @Max(9999999) kmOut!: number;
@@ -88,6 +91,15 @@ export class PaymentDto {
   @IsNumber({ maxDecimalPlaces: 2 }) @Min(1) @Max(100000000) amount!: number;
   @IsEnum(PaymentMode) mode!: PaymentMode;
   @IsOptional() @IsString() @MaxLength(80) reference?: string;
+}
+/** Sent with a file, so the amount arrives as text. */
+export class ProofDto {
+  @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(1) @Max(100000000) amount!: number;
+  @IsEnum(PaymentMode) mode!: PaymentMode;
+  @IsOptional() @IsString() @MaxLength(80) reference?: string;
+}
+export class DocumentDto {
+  @IsString() @MinLength(2) @MaxLength(60) kind!: string;
 }
 export class RefundDto {
   @IsString() @MinLength(3) @MaxLength(80) reference!: string;
