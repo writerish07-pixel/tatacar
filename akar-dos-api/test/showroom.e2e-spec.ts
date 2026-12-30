@@ -98,7 +98,7 @@ describe('Showroom journey (e2e)', () => {
     );
     const prices = await ok('GM', 'post', '/import/prices', {
       rows: [
-        { Model: CAR, Fuel: 'Petrol', Variant: 'XZ', Year: 2026, 'Ex-Showroom': '8,00,000', 'Discount: Consumer': 20000, 'Charge: Road tax': 70000, 'Optional: Extended warranty': 10000 },
+        { Model: CAR, Fuel: 'Petrol', Variant: 'XZ', Year: 2026, 'Ex-Showroom': '8,00,000', Colours: 'White, Queue Blue, Race Red, Journey Grey, Reopen Black, Nobody Has This', 'Discount: Consumer': 20000, 'Charge: Road tax': 70000, 'Optional: Extended warranty': 10000 },
         { Model: CAR, Fuel: 'Petrol', Variant: 'XM', Year: 2026, 'Ex-Showroom': 'abc' },
       ],
     });
@@ -420,6 +420,58 @@ describe('Showroom journey (e2e)', () => {
     expect(row).toMatchObject({ drives: 1, delivered: 1 });
     expect(row.booked).toBeLessThanOrEqual(row.quoted);
     await refuse(403, 'SALES', 'get', `/reports?from=${today}&to=${today}`);
+  });
+
+  it('accepts only colours the variant comes in, spelled the dealer\'s way', async () => {
+    const lead = await newLead();
+    expect(await refuse(400, 'SALES', 'post', `/leads/${lead.id}/quotations`, await quoteBody({ colour: 'Purple' }))).toContain('does not come in Purple');
+    const q = await ok('SALES', 'post', `/leads/${lead.id}/quotations`, await quoteBody({ colour: 'race red' }));
+    expect((await prisma.quotation.findUniqueOrThrow({ where: { id: q.id } })).colour).toBe('Race Red');
+    const b = await readyBooking();
+    await refuse(400, 'SALES', 'post', `/bookings/${b.id}/colour`, { colour: 'Purple' });
+    const item = (await ok('SALES', 'get', '/catalog')).prices.find((p: { model: string }) => p.model === CAR);
+    expect(item.colours).toContain('Queue Blue');
+    // Uploading prices again without the column keeps the colours.
+    await ok('GM', 'post', '/import/prices', { rows: [{ Model: CAR, Fuel: 'Petrol', Variant: 'XZ', Year: 2026, 'Ex-Showroom': 800000, 'Discount: Consumer': 20000, 'Charge: Road tax': 70000, 'Optional: Extended warranty': 10000 }] });
+    expect((await prisma.priceListItem.findUniqueOrThrow({ where: { id: item.id } })).colours).toHaveLength(6);
+  });
+
+  it('keeps the reporting line GM, sales manager, team leader, salesperson', async () => {
+    const add = (id: string, role: string, reportsToId?: string) => ok('GM', 'post', '/users', { salesTeamId: `${id}${RUN}`.toUpperCase(), name: `${id} ${RUN}`, password: 'longenough1', role, reportsToId });
+    const sm = await add('SM', 'PV_MANAGER', ids.GM);
+    const tl = await add('TL', 'TL', sm.id);
+    const one = await add('S1', 'SALES', tl.id);
+    const two = await add('S2', 'SALES', sm.id);
+    await refuse(400, 'GM', 'post', '/users', { salesTeamId: `BAD${RUN}`, name: 'Bad', password: 'longenough1', role: 'TL', reportsToId: one.id });
+    await refuse(400, 'GM', 'patch', `/users/${sm.id}`, { reportsToId: tl.id });
+    const staff = (await ok('RECEPTION', 'get', '/catalog')).staff;
+    const seen = (id: string) => staff.find((s: { id: string }) => s.id === id);
+    expect(seen(one.id)).toMatchObject({ tl: { id: tl.id }, sm: { id: sm.id }, gm: { id: ids.GM } });
+    expect(seen(two.id)).toMatchObject({ tl: null, sm: { id: sm.id }, gm: { id: ids.GM } });
+
+    // Taking turns stays inside the chosen team.
+    const give = async (teamOfId: string) => (await ok('RECEPTION', 'post', '/leads', { name: 'Team Test', mobile: String(mobile++), source: 'Walk-in', model: CAR, fuel: 'Petrol', consent: true, teamOfId }));
+    expect((await give(tl.id)).assignedTo).toBe(one.name);
+    const lead = await give(sm.id);
+    expect(lead.assignedTo).toBe(two.name);
+    expect([(await give(sm.id)).assignedTo, (await give(sm.id)).assignedTo].sort()).toEqual([one.name, two.name]);
+
+    // A salesperson straight under the manager: that manager approves, not other managers.
+    const login = await request(app.getHttpServer()).post('/api/v1/auth/login').send({ userId: `S2${RUN}`.toUpperCase(), password: 'longenough1' });
+    tokens.TWO = login.body.data.accessToken;
+    await ok('GM', 'patch', `/users/${sm.id}`, { discountCap: 9000 });
+    const q = await ok('TWO', 'post', `/leads/${lead.id}/quotations`, await quoteBody({ additionalDiscount: 3000 }));
+    const b = await ok('TWO', 'post', '/bookings', { quotationId: q.id, purchaseMode: 'OWN_FUNDS' });
+    for (const kind of ['PAN card', 'Address proof']) await send('TWO', `/leads/${lead.id}/documents`, { kind });
+    await step('TWO', b.id, 'DOCUMENTS', DOCS);
+    const asked = await prisma.task.findMany({ where: { type: 'APPROVE_QUOTE', entityId: q.id } });
+    expect(asked.map((t) => t.assignedToId)).toEqual([sm.id]);
+
+    expect(await refuse(409, 'GM', 'patch', `/users/${tl.id}`, { status: 'INACTIVE' })).toContain('report to');
+    await refuse(409, 'GM', 'patch', `/users/${sm.id}`, { role: 'SALES' });
+    // Leave the shared test database without extra people in turn.
+    await prisma.user.updateMany({ where: { id: { in: [sm.id, tl.id, one.id, two.id] } }, data: { status: 'INACTIVE' } });
+    delete tokens.TWO;
   });
 
   it('guards staff changes', async () => {

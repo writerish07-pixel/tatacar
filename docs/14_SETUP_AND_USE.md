@@ -22,12 +22,16 @@
 1. Sign in as `OWNER_01`. Change the password: press your name at the top.
 2. **Settings:** dealer name, address, GST number, bank details, terms. Check the money rules with your CA, above all TCS.
 3. **Upload lists**, in this order. Each has a sample file.
-   1. Price list. Name columns `Discount: ...`, `Charge: ...` or `Optional: ...` and they appear in quotations by that name. Road tax and insurance are amounts you enter; the app does not guess them.
+   1. Price list. Name columns `Discount: ...`, `Charge: ...` or `Optional: ...` and they appear in quotations by that name. Road tax and insurance are amounts you enter; the app does not guess them. Write every colour of the variant in `Colours`, like `White / Grey / Blue`. This list fills the dropdowns: model, fuel, variant, year, colour, price.
    2. Stock. Mark demo cars `Demo`.
    3. Accessories.
    4. Staff, with team leaders above their teams.
 4. **Staff:** set each person's extra discount limit. It starts at 0, so every extra discount goes for approval until you change it.
 5. On each phone, open the address in Chrome and choose **Add to Home screen**.
+
+### Who reports to whom
+
+In **Staff**, each sales person is placed under a team leader, sales manager or GM. Posts nobody holds are left out, so a salesperson can report straight to a sales manager. Everywhere a salesperson is chosen, the lists go Sales Manager, Team Leader, Salesperson. **Next in turn** stays inside the team chosen. Discount approvals follow the same line. A senior cannot be switched off or change job until their team is moved.
 
 ## 3. How a sale moves
 

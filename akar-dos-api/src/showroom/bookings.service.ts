@@ -5,6 +5,7 @@ import { PaginatedResult } from '../common/dto/pagination';
 import type { AuthenticatedUser } from '../common/types';
 import { bookingScope, documentKindsFor, isBoss, leadScope } from './access';
 import { DOCUMENT_FIELDS, DocumentsService, PROOF, type UploadedDoc } from './documents.service';
+import { colourOf } from './colours';
 import { approvers } from './seniors';
 import type { AccessoriesDto, CreateBookingDto, DecisionDto, LinkReceiptDto, ListDto, PaymentDto, UnmatchedDto } from './dto';
 import type { QuoteResult } from './pricing.engine';
@@ -338,17 +339,18 @@ export class BookingsService {
     return given;
   }
 
-  async changeColour(user: AuthenticatedUser, id: string, colour: string) {
+  async changeColour(user: AuthenticatedUser, id: string, wanted: string) {
     return this.work.run(user, async (w) => {
       await this.lockQueue(w.tx);
       const b = await this.locked(w, user, id);
       this.active(b);
       const pdi = await w.tx.bookingStep.findUnique({ where: { bookingId_code: { bookingId: id, code: 'PDI' } } });
       if (pdi?.status === 'DONE') throw new ConflictException('The car is already inspected. A manager must reopen the inspection first');
-      await w.tx.booking.update({ where: { id }, data: { colour: colour.trim(), unitId: null, allocatedAt: null } });
+      const colour = await colourOf(w.tx, b, wanted);
+      await w.tx.booking.update({ where: { id }, data: { colour, unitId: null, allocatedAt: null } });
       if (b.unitId) await w.tx.inventoryUnit.update({ where: { id: b.unitId }, data: { status: 'AVAILABLE' } });
-      await w.leadLog(b.leadId, 'COLOUR', `${b.colour} to ${colour.trim()}`);
-      await w.record('booking.colour', 'booking', id, { from: b.colour, to: colour.trim() });
+      await w.leadLog(b.leadId, 'COLOUR', `${b.colour} to ${colour}`);
+      await w.record('booking.colour', 'booking', id, { from: b.colour, to: colour });
       await this.refresh(w, id);
       await this.allotWaiting(w);
       return { id };

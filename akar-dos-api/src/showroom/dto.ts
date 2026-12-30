@@ -23,6 +23,8 @@ export class CreateLeadDto {
   @IsBoolean() consent!: boolean;
   /** Left empty, the next salesperson in turn gets it. */
   @IsOptional() @IsUUID() assignedToId?: string;
+  /** With no salesperson chosen: only take turns inside this senior's team. */
+  @IsOptional() @IsUUID() teamOfId?: string;
 }
 
 export class FollowUpDto {

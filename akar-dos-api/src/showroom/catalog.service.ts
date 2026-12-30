@@ -2,6 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { Prisma, UserRole, type VehicleType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { PasswordService } from '../auth/password.service';
+import { lineOf, placeUnder } from '../common/reporting';
 import type { AuthenticatedUser } from '../common/types';
 import type { PriceLine } from './pricing.engine';
 import { BookingsService, listOf } from './bookings.service';
@@ -87,18 +88,20 @@ export class CatalogService {
   async options() {
     const [prices, units, accessories, staff] = await Promise.all([
       this.prisma.priceListItem.findMany({ where: { active: true }, orderBy: [{ model: 'asc' }, { exShowroom: 'asc' }] }),
-      this.prisma.inventoryUnit.groupBy({ by: ['vehicleType', 'model', 'fuel', 'variant', 'colour', 'modelYear', 'status'], _count: true }),
+      this.prisma.inventoryUnit.groupBy({ by: ['vehicleType', 'model', 'fuel', 'variant', 'colour', 'modelYear', 'status'], where: { status: { not: 'DELIVERED' } }, _count: true }),
       this.prisma.accessory.findMany({ where: { active: true }, orderBy: { name: 'asc' } }),
       this.prisma.user.findMany({
-        where: { status: 'ACTIVE', role: { in: ['SALES', 'TL'] } },
-        select: { id: true, name: true, role: true, vehicleType: true, branchId: true },
+        select: { id: true, name: true, role: true, status: true, vehicleType: true, teamLeaderId: true, managerId: true },
         orderBy: { name: 'asc' },
       }),
     ]);
+    const byId = new Map(staff.map((s) => [s.id, s]));
     return {
       prices,
       accessories,
-      staff,
+      staff: staff
+        .filter((s) => s.status === 'ACTIVE' && ['SALES', 'TL'].includes(s.role))
+        .map((s) => ({ id: s.id, name: s.name, role: s.role, vehicleType: s.vehicleType, ...lineOf(s, byId) })),
       stock: units.map(({ _count, ...u }) => ({ ...u, count: _count })),
       cars: await this.cars(),
       bookingDocuments: listOf((await this.settings.get()).bookingDocuments),
@@ -207,7 +210,7 @@ export class CatalogService {
     return 'updated';
   }
 
-  /** Extra columns named "Discount: X", "Charge: X" or "Optional: X" become price lines. */
+  /** "Colours" lists every colour the variant comes in. Extra columns named "Discount: X", "Charge: X" or "Optional: X" become price lines. */
   private async priceRow(_actor: AuthenticatedUser, r: RowReader): Promise<'added' | 'updated'> {
     const fuel = r.need('Fuel', 'fuel', 'fueltype');
     const lines: PriceLine[] = [];
@@ -226,10 +229,11 @@ export class CatalogService {
         optional: kind !== 'charge',
       });
     }
+    const colours = [...new Map(r.text('colours', 'colors', 'colour', 'color').split(/[,;|/]/).map((c) => c.trim()).filter(Boolean).map((c) => [c.toLowerCase(), c])).values()];
     const exShowroom = r.number('Ex-showroom price', 'exshowroom', 'exshowroomprice', 'esp');
     if (exShowroom <= 0) throw new RowError('Ex-showroom price must be more than zero');
     const key = { model: r.need('Model', 'model', 'modelname'), fuel, variant: r.need('Variant', 'variant', 'varient'), modelYear: r.year() };
-    const data = { vehicleType: vehicleType(r, fuel), exShowroom, lines: lines as unknown as Prisma.InputJsonValue, active: true };
+    const data = { vehicleType: vehicleType(r, fuel), exShowroom, lines: lines as unknown as Prisma.InputJsonValue, active: true, ...(colours.length > 0 ? { colours } : {}) };
     const existing = await this.prisma.priceListItem.findFirst({
       where: { model: same(key.model), fuel: same(key.fuel), variant: same(key.variant), modelYear: key.modelYear },
     });
@@ -254,22 +258,27 @@ export class CatalogService {
     const role = r.need('Role', 'role').toUpperCase().replace(/[\s-]/g, '_') as UserRole;
     if (!(role in UserRole)) throw new RowError(`Role must be one of: ${Object.keys(UserRole).join(', ')}`);
     if (role === 'OWNER' && actor.role !== 'OWNER') throw new RowError('Only the owner can add an owner');
-    const leaderId = r.text('teamleader', 'teamleaderid', 'tl').toUpperCase();
-    const leader = leaderId ? await this.prisma.user.findUnique({ where: { salesTeamId: leaderId } }) : null;
-    if (leaderId && leader?.role !== 'TL') throw new RowError(`Team leader ${leaderId} not found. Put team leaders above their team`);
+    const seniorId = r.text('reportsto', 'teamleader', 'teamleaderid', 'tl').toUpperCase();
+    const place = seniorId ? placeUnder(role, await this.prisma.user.findUnique({ where: { salesTeamId: seniorId } })) : {};
+    if (!place) throw new RowError(`${seniorId} is not a senior for this job. Put GM first, then sales managers, team leaders and salespeople`);
     const type = r.text('vehicletype').toUpperCase();
     const cap = r.text('discountlimit', 'discountcap');
     const data = {
       name: r.need('Name', 'name'),
       role,
       vehicleType: (type === 'EV' ? 'EV' : type === 'PV' || type === 'ICE' ? 'PV' : 'ALL') as VehicleType,
-      teamLeaderId: leader?.id ?? null,
+      ...place,
       ...(cap ? { discountCap: r.number('Discount limit', 'discountlimit', 'discountcap') } : {}),
     };
     const existing = await this.prisma.user.findUnique({ where: { salesTeamId } });
     if (existing) {
       if (existing.role === 'OWNER' && actor.role !== 'OWNER') throw new RowError('Only the owner can change an owner');
-      await this.prisma.user.update({ where: { id: existing.id }, data });
+      if (existing.role !== role) {
+        const team = await this.prisma.user.count({ where: { status: 'ACTIVE', OR: [{ teamLeaderId: existing.id }, { managerId: existing.id }] } });
+        if (team > 0) throw new RowError(`${team} people report to ${existing.name}. Put them under someone else first`);
+      }
+      const clear = existing.role !== role && !seniorId ? { teamLeaderId: null, managerId: null } : {};
+      await this.prisma.user.update({ where: { id: existing.id }, data: { ...data, ...clear } });
       return 'updated';
     }
     const password = r.need('Password', 'password');

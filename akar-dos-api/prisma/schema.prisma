@@ -388,6 +388,7 @@ model PriceListItem {
   variant     String
   modelYear   Int         @map("model_year")
   exShowroom  Decimal     @map("ex_showroom") @db.Decimal(12, 2)
+  colours     String[]    @default([])
   lines       Json        @default("[]")
   active      Boolean     @default(true)
   updatedAt   DateTime    @updatedAt @map("updated_at")

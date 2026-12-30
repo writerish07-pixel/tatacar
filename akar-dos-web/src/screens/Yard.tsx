@@ -1,23 +1,29 @@
 import { useState } from 'react';
 import { post } from '../api';
+import { cascade, colourLevel, Dropdowns, modelLevels, variantLevel, type Chosen, type Level } from '../cascade';
 import { Choice, day, Empty, Field, Loader, localInput, Page, SheetButton, Tabs, text, useLoad, useUser, when } from '../ui';
 
 interface Unit { id: string; vin: string; model: string; fuel: string; variant: string; colour: string; modelYear: number; stockDate: string; location: string | null; status: string; booking: { id: string; number: number; lead: { name: string } } | null }
 interface Waiting { id: string; number: number; model: string; variant: string; colour: string; fuel: string; queuedAt: string; lead: { name: string } }
+
+const STOCK: Array<Level<Unit>> = [...modelLevels<Unit>(['All models', 'All fuels']), variantLevel<Unit>('All variants'), colourLevel<Unit>('All colours')];
 
 export function Stock() {
   const user = useUser();
   const { data, error, reload } = useLoad<{ units: Unit[]; waiting: Waiting[] }>('/stock');
   const [view, setView] = useState('AVAILABLE');
   const [q, setQ] = useState('');
+  const [chosen, setChosen] = useState<Chosen>({});
   const [status, setStatus] = useState('BLOCKED');
   if (!data) return <Page title="Stock"><Loader error={error} onRetry={reload} /></Page>;
-  const n = (s: string) => data.units.filter((u) => u.status === s).length;
-  const units = data.units.filter((u) => u.status === view && `${u.vin} ${u.model} ${u.fuel} ${u.variant} ${u.colour} ${u.location ?? ''}`.toLowerCase().includes(q.toLowerCase()));
+  const picked = cascade(data.units, STOCK, chosen).rows;
+  const n = (s: string) => picked.filter((u) => u.status === s).length;
+  const units = picked.filter((u) => u.status === view && `${u.vin} ${u.model} ${u.fuel} ${u.variant} ${u.colour} ${u.location ?? ''}`.toLowerCase().includes(q.toLowerCase()));
   const manager = ['OWNER', 'GM', 'EV_MANAGER', 'PV_MANAGER'].includes(user.role);
   const age = (d: string) => Math.floor((Date.now() - new Date(d).getTime()) / 86400000);
   return (
     <Page title="Stock">
+      <Dropdowns rows={data.units} levels={STOCK} chosen={chosen} onChange={setChosen} />
       <input className="search" type="search" placeholder="Model, variant, colour or chassis" aria-label="Search stock" value={q} onChange={(e) => setQ(e.target.value)} />
       <Tabs value={view} onChange={setView} tabs={[['AVAILABLE', `Free ${n('AVAILABLE')}`], ['ALLOCATED', `Allotted ${n('ALLOCATED')}`], ['WAITING', `Waiting list ${data.waiting.length}`], ['TRANSIT', `On the way ${n('TRANSIT')}`], ['DEMO', `Demo ${n('DEMO')}`], ['BLOCKED', `Blocked ${n('BLOCKED')}`]]} />
       {view === 'WAITING' ? (

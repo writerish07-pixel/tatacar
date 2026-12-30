@@ -175,7 +175,10 @@ async function main(): Promise<void> {
   }
 
   if (demo) {
-    const leader = await prisma.user.findUniqueOrThrow({ where: { salesTeamId: 'TL_01' } });
+    const demoId = async (salesTeamId: string) => (await prisma.user.findUniqueOrThrow({ where: { salesTeamId } })).id;
+    const leader = { id: await demoId('TL_01') };
+    await prisma.user.updateMany({ where: { salesTeamId: { in: ['PV_MANAGER_01', 'EV_MANAGER_01'] } }, data: { managerId: await demoId('GM_01') } });
+    await prisma.user.updateMany({ where: { salesTeamId: 'TL_01' }, data: { managerId: await demoId('PV_MANAGER_01') } });
     await prisma.user.updateMany({ where: { salesTeamId: { in: ['SALES_01', 'SALES_02'] } }, data: { teamLeaderId: leader.id } });
   }
 

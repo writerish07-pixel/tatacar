@@ -34,11 +34,8 @@ export class UpdateUserDto {
   @IsEnum(VehicleType)
   vehicleType?: VehicleType;
 
+  /** Their direct senior: team leader, sales manager or GM. */
   @IsOptional()
   @IsString()
-  teamLeaderId?: string | null;
-
-  @IsOptional()
-  @IsString()
-  managerId?: string;
+  reportsToId?: string | null;
 }

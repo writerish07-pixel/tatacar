@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ApiError, post } from '../api';
-import { useCatalog } from '../catalog';
+import { cascade, Dropdowns, modelLevels, StaffPicker, type Chosen } from '../cascade';
+import { useCatalog, type Catalog } from '../catalog';
 import { Documents, type Doc } from '../files';
 import { ActionForm, Choice, day, Empty, Field, go, inr, isoDay, Loader, localInput, Page, Pager, SheetButton, Tabs, Tag, text, useAction, useLoad, useUser, whatsapp, when, words, Problem } from '../ui';
 
@@ -38,8 +39,7 @@ export function NewLead() {
   const user = useUser();
   const { data, error, reload } = useCatalog();
   const [mobile, setMobile] = useState('');
-  const [car, setCar] = useState('');
-  const [person, setPerson] = useState('');
+  const [car, setCar] = useState<Chosen>({});
   const [source, setSource] = useState('Walk-in');
   const [saved, setSaved] = useState<{ id: string; number: number; assignedTo: string } | null>(null);
   const known = useLoad<Row[]>(mobile.length === 10 ? `/leads?view=all&q=${mobile}` : null);
@@ -55,8 +55,8 @@ export function NewLead() {
       </Page>
     );
   }
-  const cars = data.cars.map((c) => ({ ...c, value: `${c.model}|${c.fuel}` }));
-  const picked = cars.find((c) => c.value === car);
+  const cars = cascade(data.cars, modelLevels<Catalog['cars'][number]>(), car);
+  const picked = cars.complete ? cars.rows[0] : undefined;
   const open = known.data?.find((l) => l.mobile === mobile && !['DELIVERED', 'LOST'].includes(l.stage));
   const before = known.data?.find((l) => l.mobile === mobile);
   const people = data.staff.filter((s) => !picked || s.vehicleType === 'ALL' || (s.vehicleType === 'EV') === (picked.vehicleType === 'EV'));
@@ -65,20 +65,19 @@ export function NewLead() {
       <div className="card">
         <ActionForm label="Save and tell the salesperson" submit={async (f) => {
           if (!picked) throw new ApiError('Choose the model', 400);
-          if (user.role !== 'SALES' && !person) throw new ApiError('Choose the salesperson', 400);
           setSaved(await post('/leads', {
             name: text(f, 'name'), mobile, source, model: picked.model, fuel: picked.fuel, consent: f.get('consent') === 'on',
-            address: text(f, 'address') || undefined, oldCar: text(f, 'oldCar') || undefined, expectedDate: text(f, 'expectedDate') || undefined, assignedToId: person === 'NEXT' ? undefined : person || undefined,
+            address: text(f, 'address') || undefined, oldCar: text(f, 'oldCar') || undefined, expectedDate: text(f, 'expectedDate') || undefined, assignedToId: text(f, 'to') === 'NEXT' ? undefined : text(f, 'to') || undefined, teamOfId: text(f, 'to') === 'NEXT' ? text(f, 'team') || undefined : undefined,
           }));
-          setMobile(''); setCar(''); setPerson(''); setSource('Walk-in');
+          setMobile(''); setCar({}); setSource('Walk-in');
         }}>
           <div className="grid2">
             <Field label="Mobile"><input value={mobile} onChange={(e) => setMobile(e.target.value.replace(/\D/g, '').slice(0, 10))} inputMode="numeric" pattern="[6-9][0-9]{9}" title="10-digit mobile number" required autoComplete="off" /></Field>
             <Field label="Customer name"><input key={before?.id ?? 'new'} name="name" required minLength={2} autoComplete="off" defaultValue={before && !open ? before.name : ''} /></Field>
           </div>
           {open ? <p className="notice">This mobile already has an open enquiry with <b>{open.assignedTo.name}</b>. <a href={`#/leads/${open.id}`}>Open it</a></p> : before ? <p className="notice">Came before: {before.model}, {words(before.stage).toLowerCase()}. With {before.assignedTo.name}.</p> : null}
-          <Choice label="Model" value={car} onChange={(v) => { setCar(v); setPerson(''); }} options={cars.map((c) => ({ value: c.value, label: `${c.model} ${c.fuel}` }))} />
-          {user.role !== 'SALES' ? <Choice label="Give to" value={person} onChange={setPerson} options={[{ value: 'NEXT', label: 'Next in turn' }, ...people.map((s) => ({ value: s.id, label: s.name }))]} /> : null}
+          <Dropdowns rows={data.cars} levels={modelLevels<Catalog['cars'][number]>()} chosen={car} onChange={setCar} />
+          {user.role !== 'SALES' ? <StaffPicker key={picked?.vehicleType} staff={people} nextInTurn /> : null}
           <label className="check"><input type="checkbox" name="consent" /> Customer agrees to calls and WhatsApp</label>
           <details className="more-fields">
             <summary>More details (optional)</summary>
@@ -163,7 +162,7 @@ export function LeadPage({ id }: { id: string }) {
             ) : null}
             {l.stage !== 'LOST' && l.stage !== 'DELIVERED' && ['OWNER', 'GM', 'EV_MANAGER', 'PV_MANAGER', 'TL'].includes(user.role) && catalog.data ? (
               <SheetButton label="Give to someone else" save="Give" submit={(f) => after(post(`/leads/${id}/reassign`, { assignedToId: text(f, 'to') }))}>
-                <Field label="Salesperson"><select name="to" required defaultValue="">{<option value="" disabled>Choose</option>}{catalog.data.staff.filter((s) => s.id !== l.assignedTo.id).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
+                <StaffPicker staff={catalog.data.staff.filter((s) => s.id !== l.assignedTo.id && (user.role !== 'TL' || s.tl?.id === user.id))} />
               </SheetButton>
             ) : null}
           </section>

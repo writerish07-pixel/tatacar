@@ -57,7 +57,7 @@ export const day = (d: string | null | undefined) => (d ? new Date(d).toLocaleDa
 export const when = (d: string | null | undefined) => (d ? new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', ...zone }) : '');
 export const words = (s: string) => { const t = s.toLowerCase().replaceAll('_', ' '); return t.charAt(0).toUpperCase() + t.slice(1); };
 const ROLE_NAMES: Record<string, string> = {
-  GM: 'General Manager', EV_MANAGER: 'EV Manager', PV_MANAGER: 'PV Manager', TL: 'Team Leader', SALES: 'Sales consultant', PDI_MANAGER: 'PDI Manager', TD_COORDINATOR: 'Test drive coordinator',
+  GM: 'General Manager', EV_MANAGER: 'Sales Manager (EV)', PV_MANAGER: 'Sales Manager (PV)', TL: 'Team Leader', SALES: 'Sales consultant', PDI_MANAGER: 'PDI Manager', TD_COORDINATOR: 'Test drive coordinator',
   INSURANCE_EXEC: 'Insurance desk', RTO_EXEC: 'Registration desk', CRM_EXEC: 'Customer relations',
 };
 export const roleName = (r: string) => ROLE_NAMES[r] ?? words(r);

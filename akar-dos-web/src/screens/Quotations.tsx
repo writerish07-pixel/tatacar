@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { post } from '../api';
-import { eq, uniq, useCatalog } from '../catalog';
+import { cascade, Dropdowns, modelLevels, variantLevel, yearLevel, type Chosen, type Level } from '../cascade';
+import { coloursOf, eq, useCatalog, type Price } from '../catalog';
 import { Choice, day, Empty, Field, go, inr, isoDay, Loader, Page, Pager, Problem, SheetButton, Tag, text, useAction, useLoad, useUser, whatsapp } from '../ui';
 
 export interface Breakdown {
@@ -38,19 +39,34 @@ export function AccessoryPicker({ items, value, onChange }: { items: Array<{ id:
   );
 }
 
+type Option = Price & { colour: string; free: number };
+const CAR: Array<Level<Option>> = [
+  ...modelLevels<Option>(), variantLevel<Option>(), yearLevel<Option>(),
+  { key: 'colour', label: 'Colour', of: (r) => (r.colour ? [r.colour.toLowerCase(), `${r.colour} (${r.free ? `${r.free} free` : 'waiting list'})`] : null) },
+];
+
 export function QuoteBuilder({ leadId }: { leadId: string }) {
   const lead = useLoad<{ name: string; model: string; fuel: string }>(`/leads/${leadId}`);
   const cat = useCatalog();
-  const [car, setCar] = useState('');
-  const [priceId, setPriceId] = useState('');
-  const [colour, setColour] = useState('');
+  const [chosen, setChosen] = useState<Chosen | null>(null);
   const [codes, setCodes] = useState<string[]>([]);
   const [extra, setExtra] = useState('');
   const [accs, setAccs] = useState<string[]>([]);
   const [preview, setPreview] = useState<{ key: string; bill: Breakdown | null; error: string }>({ key: '', bill: null, error: '' });
   const save = useAction();
 
-  const body = useMemo(() => ({ priceListId: priceId, colour: colour.trim(), chosenCodes: codes, additionalDiscount: Number(extra || 0), accessoryIds: accs }), [priceId, colour, codes, extra, accs]);
+  // One row for every car and colour the dealer sells; the dropdowns narrow it down.
+  const rows = useMemo<Option[]>(() => (cat.data?.prices ?? []).flatMap((p) => {
+    const colours = coloursOf(cat.data!, p);
+    return colours.length ? colours.map((c) => ({ ...p, ...c })) : [{ ...p, colour: '', free: 0 }];
+  }), [cat.data]);
+  const car: Chosen = chosen ?? { model: lead.data?.model.toLowerCase() ?? '', fuel: lead.data?.fuel.toLowerCase() ?? '' };
+  const picked = cascade(rows, CAR, car);
+  const item = picked.value.year ? picked.rows[0] : undefined;
+  const priceId = item?.id ?? '';
+  const colour = item && picked.value.colour ? item.colour : '';
+
+  const body = useMemo(() => ({ priceListId: priceId, colour, chosenCodes: codes, additionalDiscount: Number(extra || 0), accessoryIds: accs }), [priceId, colour, codes, extra, accs]);
   const key = priceId ? JSON.stringify({ ...body, colour: 'any' }) : '';
   useEffect(() => {
     if (!key) return;
@@ -65,17 +81,10 @@ export function QuoteBuilder({ leadId }: { leadId: string }) {
   }, [key]);
 
   if (!lead.data || !cat.data) return <Page title="Quotation" back={`#/leads/${leadId}`}><Loader error={lead.error || cat.error} onRetry={() => { lead.reload(); cat.reload(); }} /></Page>;
-  const { prices, stock, accessories } = cat.data;
+  const { prices, accessories } = cat.data;
   const back = `#/leads/${leadId}`;
   if (prices.length === 0) return <Page title="Quotation" back={back}><Empty>There is no price list yet. The GM must upload it in Upload lists.</Empty></Page>;
 
-  const cars = uniq(prices.map((p) => `${p.model} | ${p.fuel}`));
-  const picked = car || cars.find((c) => eq(c, `${lead.data!.model} | ${lead.data!.fuel}`)) || '';
-  const variants = prices.filter((p) => eq(`${p.model} | ${p.fuel}`, picked));
-  const item = prices.find((p) => p.id === priceId);
-  const units = item ? stock.filter((s) => eq(s.model, item.model) && eq(s.fuel, item.fuel) && eq(s.variant, item.variant) && s.modelYear === item.modelYear) : [];
-  const colours = uniq(units.map((u) => u.colour));
-  const free = (c: string) => units.filter((u) => eq(u.colour, c) && u.status === 'AVAILABLE').reduce((n, u) => n + u.count, 0);
   const optional = item?.lines.filter((l) => l.optional || l.kind === 'DISCOUNT') ?? [];
   const toggle = (code: string, on: boolean) => setCodes(on ? [...codes, code] : codes.filter((c) => c !== code));
   const bill = preview.key === key ? preview.bill : null;
@@ -84,12 +93,11 @@ export function QuoteBuilder({ leadId }: { leadId: string }) {
     <Page title={`Quotation for ${lead.data.name}`} back={back}>
       <div className="cols">
         <section className="card">
-          <Choice label="Car" value={picked} onChange={(v) => { setCar(v); setPriceId(''); setColour(''); setCodes([]); }} options={cars.map((c) => ({ value: c, label: c.replace(' | ', ' ') }))} />
-          <Choice label="Variant" value={priceId} onChange={(v) => { setPriceId(v); setColour(''); setCodes([]); }} options={variants.map((v) => ({ value: v.id, label: v.variant, note: `${v.modelYear}, ${inr(v.exShowroom)}` }))} />
+          <Dropdowns rows={rows} levels={CAR} chosen={car} onChange={(c) => { if (['model', 'fuel', 'variant', 'year'].some((k) => k in c && c[k] !== picked.value[k])) { setCodes([]); setAccs([]); } setChosen(c); }} />
           {item ? (
             <>
-              {colours.length ? <Choice label="Colour" value={colour} onChange={setColour} options={colours.map((c) => ({ value: c, label: c, note: free(c) ? `${free(c)} free` : 'Waiting list' }))} /> : null}
-              <Field label={colours.length ? 'Another colour' : 'Colour'} hint="A colour not in stock goes on the waiting list"><input value={colour} onChange={(e) => setColour(e.target.value)} maxLength={80} /></Field>
+              <p className="muted">Ex-showroom price <b>{inr(item.exShowroom)}</b></p>
+              {!item.colour ? <p className="notice">No colours are listed for this variant. The GM adds them in the Colours column of the price list.</p> : null}
               {(['DISCOUNT', 'CHARGE'] as const).map((kind) => {
                 const lines = optional.filter((l) => l.kind === kind);
                 return lines.length ? (
@@ -109,8 +117,8 @@ export function QuoteBuilder({ leadId }: { leadId: string }) {
           <h2>Price</h2>
           {bill ? <BillTable b={bill} /> : <p className="muted">{priceId ? preview.error || 'Calculating…' : 'Choose a variant to see the price.'}</p>}
           <Problem text={save.error} />
-          <button className="btn main wide" disabled={!bill || colour.trim().length < 2 || save.busy} onClick={() => void save.run(async () => { const q = await post<{ id: string }>(`/leads/${leadId}/quotations`, body); go(`#/quotations/${q.id}`); })}>{save.busy ? 'Saving…' : 'Save quotation'}</button>
-          {bill && colour.trim().length < 2 ? <p className="muted">Choose a colour to save.</p> : null}
+          <button className="btn main wide" disabled={!bill || !colour || save.busy} onClick={() => void save.run(async () => { const q = await post<{ id: string }>(`/leads/${leadId}/quotations`, body); go(`#/quotations/${q.id}`); })}>{save.busy ? 'Saving…' : 'Save quotation'}</button>
+          {bill && !colour && item?.colour ? <p className="muted">Choose a colour to save.</p> : null}
         </section>
       </div>
     </Page>

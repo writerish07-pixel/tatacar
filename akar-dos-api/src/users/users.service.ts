@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, type UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { PasswordService } from '../auth/password.service';
 import { AuditService } from '../audit/audit.service';
@@ -7,6 +7,7 @@ import { EventsService } from '../events/events.service';
 import { PermissionEngine } from '../permissions/permission.engine';
 import { PaginatedResult, type PaginationQueryDto } from '../common/dto/pagination';
 import type { AuthenticatedUser } from '../common/types';
+import { type Place, placeUnder } from '../common/reporting';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 
@@ -74,7 +75,7 @@ export class UsersService {
     }
 
     this.guardOwner(actor, dto.role);
-    await this.guardLeader(dto.teamLeaderId);
+    const place = await this.place(dto.role, dto.reportsToId);
     const passwordHash = await this.passwords.hash(dto.password);
     const created = await this.prisma.user.create({
       data: {
@@ -86,7 +87,7 @@ export class UsersService {
         vehicleType: dto.vehicleType ?? 'ALL',
         branchId: dto.branchId ?? actor.branchId ?? null,
         hierarchyLevel: dto.hierarchyLevel ?? 5,
-        teamLeaderId: dto.teamLeaderId ?? null,
+        ...place,
         discountCap: dto.discountCap ?? null,
       },
       select: USER_SELECT,
@@ -117,7 +118,10 @@ export class UsersService {
     }
 
     this.guardOwner(actor, before.role, dto.role);
-    await this.guardLeader(dto.teamLeaderId);
+    const newRole = dto.role ?? before.role;
+    const moved = dto.role !== undefined && dto.role !== before.role;
+    // A new job means a new place in the line, so the old senior is not carried over.
+    const place = dto.reportsToId !== undefined || moved ? await this.place(newRole, dto.reportsToId) : {};
     if (id === actor.id && ((dto.status && dto.status !== 'ACTIVE') || (dto.role && dto.role !== before.role))) {
       throw new BadRequestException('You cannot change your own role or switch off your own login');
     }
@@ -126,6 +130,11 @@ export class UsersService {
       if (open > 0) {
         throw new ConflictException(`${before.name} still has ${open} open customers. Move them to someone else first`);
       }
+    }
+
+    if (moved || (dto.status && dto.status !== 'ACTIVE' && before.status === 'ACTIVE')) {
+      const team = await this.prisma.user.count({ where: { status: 'ACTIVE', OR: [{ teamLeaderId: id }, { managerId: id }] } });
+      if (team > 0) throw new ConflictException(`${team} people report to ${before.name}. Put them under someone else first`);
     }
 
     const passwordHash = dto.password ? await this.passwords.hash(dto.password) : undefined;
@@ -138,8 +147,7 @@ export class UsersService {
         passwordHash,
         status: dto.status,
         vehicleType: dto.vehicleType,
-        teamLeaderId: dto.teamLeaderId,
-        managerId: dto.managerId,
+        ...place,
       },
       select: USER_SELECT,
     });
@@ -174,9 +182,10 @@ export class UsersService {
     }
   }
 
-  private async guardLeader(id: string | null | undefined): Promise<void> {
-    if (id && (await this.prisma.user.findUnique({ where: { id } }))?.role !== 'TL') {
-      throw new BadRequestException('Choose a team leader');
-    }
+  private async place(role: UserRole, seniorId: string | null | undefined): Promise<Place> {
+    if (!seniorId) return { teamLeaderId: null, managerId: null };
+    const place = placeUnder(role, await this.prisma.user.findUnique({ where: { id: seniorId } }));
+    if (!place) throw new BadRequestException('This person cannot report to that post');
+    return place;
   }
 }

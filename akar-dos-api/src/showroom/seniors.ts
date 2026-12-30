@@ -1,11 +1,18 @@
 import type { Lead } from '@prisma/client';
+import { lineOf } from '../common/reporting';
 import type { Work } from './work.service';
 
-/** Team leader and the EV or PV manager for a customer. */
+/**
+ * The salesperson's own team leader and sales manager. If they have no sales
+ * manager for this kind of car, every sales manager who handles it is used.
+ */
 export async function bosses(w: Work, lead: Pick<Lead, 'assignedToId' | 'vehicleType' | 'branchId'>): Promise<string[]> {
-  const sales = await w.tx.user.findUnique({ where: { id: lead.assignedToId } });
-  const managers = await w.usersWithRole([lead.vehicleType === 'EV' ? 'EV_MANAGER' : 'PV_MANAGER'], lead.branchId);
-  return [sales?.teamLeaderId ?? '', ...managers.map((m) => m.id)].filter(Boolean);
+  const everyone = new Map((await w.tx.user.findMany()).map((u) => [u.id, u]));
+  const sales = everyone.get(lead.assignedToId);
+  const line = sales ? lineOf(sales, everyone) : null;
+  const role = lead.vehicleType === 'EV' ? 'EV_MANAGER' : 'PV_MANAGER';
+  const managers = line?.sm && everyone.get(line.sm.id)?.role === role ? [line.sm] : await w.usersWithRole([role], lead.branchId);
+  return [line?.tl?.id ?? '', ...managers.map((m) => m.id)].filter(Boolean);
 }
 
 /** The nearest person whose limit covers the discount; the GM if nobody's does. */

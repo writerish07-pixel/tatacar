@@ -9,6 +9,8 @@ import type {
   CreateLeadDto, CreateQuotationDto, DriveInDto, DriveOutDto, FollowUpDto, ListDto, LostDto, RequestDriveDto, ReadyDriveDto, ScheduleDriveDto,
 } from './dto';
 import { calculateQuote, type PriceLine, PricingError } from './pricing.engine';
+import { lineOf } from '../common/reporting';
+import { colourOf } from './colours';
 import { bosses } from './seniors';
 import { SettingsService } from './settings.service';
 import { type Work, WorkService } from './work.service';
@@ -82,6 +84,7 @@ export class LeadsService {
     if (!car) throw new BadRequestException(`${dto.model} ${dto.fuel} is not in the price list or stock`);
     const settings = await this.settings.get();
 
+    const { teamOfId, ...details } = dto;
     return this.work.run(user, async (w) => {
       // Serialises enquiries so that "next in turn" and the duplicate check stay correct.
       await w.tx.$executeRaw`SELECT pg_advisory_xact_lock(7001)`;
@@ -91,10 +94,10 @@ export class LeadsService {
       });
       if (open) throw new ConflictException(`This mobile already has open enquiry ${open.number}, handled by ${open.assignedTo.name}`);
 
-      const sales = await this.pickSales(w, user, dto.assignedToId, car.vehicleType);
+      const sales = await this.pickSales(w, user, dto.assignedToId, car.vehicleType, teamOfId);
       const lead = await w.tx.lead.create({
         data: {
-          ...dto,
+          ...details,
           model: car.model,
           fuel: car.fuel,
           vehicleType: car.vehicleType,
@@ -124,7 +127,7 @@ export class LeadsService {
     });
   }
 
-  private async pickSales(w: Work, user: AuthenticatedUser, wanted: string | undefined, type: VehicleType) {
+  private async pickSales(w: Work, user: AuthenticatedUser, wanted: string | undefined, type: VehicleType, teamOfId?: string) {
     if (user.role === 'SALES') return w.tx.user.findUniqueOrThrow({ where: { id: user.id } });
     if (wanted) {
       const chosen = await w.tx.user.findUnique({ where: { id: wanted } });
@@ -137,10 +140,16 @@ export class LeadsService {
       where: { status: 'ACTIVE', role: 'SALES', vehicleType: { in: type === 'EV' ? ['EV', 'ALL'] : ['PV', 'ICE', 'ALL'] } },
       include: { leads: { orderBy: { createdAt: 'desc' }, take: 1, select: { createdAt: true } } },
     });
+    if (teamOfId) {
+      const everyone = new Map((await w.tx.user.findMany()).map((u) => [u.id, u]));
+      const under = team.filter((u) => Object.values(lineOf(u, everyone)).some((s) => s?.id === teamOfId));
+      if (under.length === 0) throw new BadRequestException('Nobody in this team sells this car. Choose another team');
+      return nextInTurn(under);
+    }
     const local = team.filter((u) => u.branchId === user.branchId);
     const pool = local.length > 0 ? local : team;
     if (pool.length === 0) throw new BadRequestException('No active salesperson for this car. Add one in Staff');
-    return pool.sort((a, b) => (a.leads[0]?.createdAt.getTime() ?? 0) - (b.leads[0]?.createdAt.getTime() ?? 0) || a.name.localeCompare(b.name))[0];
+    return nextInTurn(pool);
   }
 
   /** Loads an enquiry this person may work on, locked until the change is saved. */
@@ -452,7 +461,7 @@ export class LeadsService {
       const version = (await w.tx.quotation.count({ where: { leadId } })) + 1;
       const q = await w.tx.quotation.create({
         data: {
-          leadId, version, model: item.model, fuel: item.fuel, variant: item.variant, modelYear: item.modelYear, colour: dto.colour.trim(),
+          leadId, version, model: item.model, fuel: item.fuel, variant: item.variant, modelYear: item.modelYear, colour: await colourOf(w.tx, item, dto.colour),
           exShowroom: breakdown.exShowroom,
           breakdown: breakdown as unknown as Prisma.InputJsonValue,
           additionalDiscount: extra,
@@ -508,6 +517,11 @@ export class LeadsService {
     if (!q) throw new NotFoundException('Quotation not found');
     return { ...q, settings: await this.settings.get() };
   }
+}
+
+/** Whoever has waited longest since their last customer. */
+function nextInTurn<T extends { name: string; leads: Array<{ createdAt: Date }> }>(pool: T[]): T {
+  return [...pool].sort((a, b) => (a.leads[0]?.createdAt.getTime() ?? 0) - (b.leads[0]?.createdAt.getTime() ?? 0) || a.name.localeCompare(b.name))[0];
 }
 
 export function startOfToday(): Date {

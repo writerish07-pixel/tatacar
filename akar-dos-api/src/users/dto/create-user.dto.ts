@@ -38,9 +38,10 @@ export class CreateUserDto {
   @Max(9)
   hierarchyLevel?: number;
 
+  /** Their direct senior: team leader, sales manager or GM. */
   @IsOptional()
   @IsString()
-  teamLeaderId?: string;
+  reportsToId?: string;
 
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })

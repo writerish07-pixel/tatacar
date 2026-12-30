@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { post } from '../api';
 import { eq, useCatalog } from '../catalog';
 import { ActionForm, Choice, day, Empty, Field, inr, Loader, Page, Pager, Sheet, SheetButton, Tabs, Tag, text, useAction, useLoad, useUser, whatsapp, when, words, roleName, Problem } from '../ui';
+import { ColourField } from '../cascade';
 import { Documents, FilePicker, Preview, ViewFile, type Doc } from '../files';
 import { AccessoryPicker, BillTable, Letterhead, type Breakdown, type Company } from './Quotations';
 
@@ -165,7 +166,7 @@ export function BookingPage({ id }: { id: string }) {
               {seller || is('ACCOUNTS_MANAGER', 'CASHIER_MANAGER') ? <button className="btn" onClick={() => setPaper('form')}>Booking form</button> : null}
               {b.status === 'DELIVERED' ? <button className="btn" onClick={() => setPaper('gate')}>Gate pass</button> : null}
               {seller ? <a className="btn" target="_blank" rel="noreferrer" href={whatsapp(b.lead.mobile, `Hello ${b.lead.name}, about your ${b.model} ${b.variant}, booking ${b.number}: paid ${inr(b.paid)}, balance ${inr(b.balance)}. ${user.name}, ${b.settings.companyName}`)}>WhatsApp</a> : null}
-              {seller && active && pdi?.status !== 'DONE' ? <SheetButton label="Change colour" save="Change" submit={(f) => after(post(`/bookings/${id}/colour`, { colour: text(f, 'colour') }))}><Field label="New colour" hint="A car held now is given up, and the best match is held instead"><input name="colour" required minLength={2} /></Field></SheetButton> : null}
+              {seller && active && pdi?.status !== 'DONE' ? <SheetButton label="Change colour" save="Change" submit={(f) => after(post(`/bookings/${id}/colour`, { colour: text(f, 'colour') }))}><ColourField car={b} /></SheetButton> : null}
               {seller && active ? <SheetButton label="Ask to cancel" save="Send for approval" saveTone="danger" submit={(f) => after(post(`/bookings/${id}/cancel`, { reason: text(f, 'reason') }))}><Field label="Why does the customer want to cancel?"><textarea name="reason" required minLength={3} /></Field></SheetButton> : null}
             </div>
           </section>
