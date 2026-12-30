@@ -34,6 +34,7 @@
 | 10 | `10_MONITORING_AND_OBSERVABILITY.md` | DevOps | Approved | Health, metrics, logs, alerts, dashboards |
 | 11 | `11_DISASTER_RECOVERY_PLAN.md` | DevOps + CTO | Approved | Backups, restore, RPO/RTO, incident playbooks |
 | 12 | `12_GO_LIVE_CHECKLIST.md` | PMO + GM/Owner | Template | The production launch gate |
+| 13 | `13_SHOWROOM_OPERATING_BLUEPRINT.md` | GM/Owner | **Draft — awaiting dealer review** | Full showroom journey, desks, rules, and proposed changes to Doc 04 |
 
 ### Living operational docs (created/maintained from Milestone M1)
 | Document | Owner | Purpose |
