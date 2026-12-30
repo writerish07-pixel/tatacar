@@ -1,4 +1,4 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService, type JwtSignOptions } from '@nestjs/jwt';
 import { createHash, randomUUID } from 'crypto';
@@ -96,7 +96,14 @@ export class AuthService {
     }
 
     // Rotate: revoke the presented session, issue a fresh one.
-    await this.prisma.userSession.update({ where: { id: session.id }, data: { revokedAt: new Date() } });
+    // Conditional, so the same token used twice at once gives only one new session.
+    const revoked = await this.prisma.userSession.updateMany({
+      where: { id: session.id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    if (revoked.count === 0) {
+      throw new UnauthorizedException('Invalid refresh token');
+    }
     return this.issueSession(user, meta);
   }
 
@@ -109,6 +116,21 @@ export class AuthService {
       });
     }
     await this.audit.record({ entityType: 'user', entityId: userId, event: 'auth.logout', actorId: userId });
+  }
+
+  /** Changes the caller's own password and signs out every other device. */
+  async changePassword(userId: string, current: string, next: string, meta: RequestMeta): Promise<AuthResult> {
+    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    if (!(await this.passwords.compare(current, user.passwordHash))) {
+      throw new BadRequestException('Current password is not correct');
+    }
+    const passwordHash = await this.passwords.hash(next);
+    await this.prisma.$transaction([
+      this.prisma.user.update({ where: { id: userId }, data: { passwordHash } }),
+      this.prisma.userSession.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } }),
+    ]);
+    await this.audit.record({ entityType: 'user', entityId: userId, event: 'auth.password_changed', actorId: userId });
+    return this.issueSession(user, meta);
   }
 
   private async issueSession(user: User, meta: RequestMeta): Promise<AuthResult> {

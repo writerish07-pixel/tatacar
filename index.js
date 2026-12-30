@@ -11,7 +11,7 @@ import commonRoute from './Routes/commonRoutes/commonRoutes.js';
 import adminRoute from './Routes/admin/adminRoutes.js';
 
 const app = express();
-const PORT = 8080;
+const PORT = process.env.PORT || 8080;
 
 // server health check
 app.get("/stats", (req, res) => {
@@ -28,8 +28,9 @@ app.use(bodyParser.urlencoded({ extended: true }));
 // Routes
 app.use(authRoute);
 
+// commonRoute guards every path it sees, so admin (which has its own guards) goes first.
+app.use('/admin', adminRoute);
 app.use(commonRoute);
-app.use('/admin',adminRoute);
 
 app.listen(PORT, () => {
   console.log(`Server is running on port ${PORT}`);

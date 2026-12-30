@@ -1,13 +1,8 @@
 import express from 'express';
-import { authenticateJWT } from '../../middleware/auth.js';
-import { apiLimiter } from '../../middleware/rateLimiter.js';
 
 const stockSheetRoute = express.Router();
 
-stockSheetRoute.use(apiLimiter);
-stockSheetRoute.use(authenticateJWT);
-
-stockSheetRoute.get('/stock', apiLimiter, async (req, res) => {
+stockSheetRoute.get('/stock', async (req, res) => {
   try {
     res.json({ message: 'Stock data endpoint', data: [] });
   } catch (error) {

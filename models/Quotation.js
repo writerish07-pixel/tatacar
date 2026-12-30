@@ -1,7 +1,8 @@
 import mongoose from 'mongoose';
+import documentId from '../mixins/documentId.js';
 
 const quotationSchema = new mongoose.Schema({
-  quotationId: { type: String, unique: true, trim: true },
+  quotationId: { type: String, unique: true, trim: true, default: () => documentId('QTN') },
   leadId: { type: mongoose.Schema.Types.ObjectId, ref: 'Lead' },
   customerId: { type: String, trim: true },
   customerName: { type: String, required: true, trim: true },

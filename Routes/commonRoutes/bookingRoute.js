@@ -1,23 +1,20 @@
 import express from 'express';
-import { authenticateJWT, checkRole } from '../../middleware/auth.js';
-import { apiLimiter, writeLimiter } from '../../middleware/rateLimiter.js';
+import { writeLimiter } from '../../middleware/rateLimiter.js';
 import Booking from '../../models/Booking.js';
+import ownRecords from '../../mixins/ownRecords.js';
 import paginationMiddleware from '../../middleware/pagination.js';
 
 const bookingRoute = express.Router();
 
-bookingRoute.use(apiLimiter);
-bookingRoute.use(authenticateJWT);
-bookingRoute.use(checkRole(['admin', 'teamLead', 'sales']));
-
 bookingRoute.get('/bookings', paginationMiddleware, async (req, res) => {
   try {
     const { page, limit, skip } = req.pagination;
-    const bookings = await Booking.find()
+    const filter = ownRecords(req.user, 'createdBy');
+    const bookings = await Booking.find(filter)
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(limit);
-    const total = await Booking.countDocuments();
+    const total = await Booking.countDocuments(filter);
     res.json({ message: 'Bookings fetched', data: bookings, pagination: { page, limit, total } });
   } catch (error) {
     res.status(500).json({ message: 'Internal server error', error: error.message });
@@ -36,7 +33,7 @@ bookingRoute.post('/bookings', writeLimiter, async (req, res) => {
 
 bookingRoute.get('/bookings/:id', async (req, res) => {
   try {
-    const booking = await Booking.findById(req.params.id);
+    const booking = await Booking.findOne({ _id: req.params.id, ...ownRecords(req.user, 'createdBy') });
     if (!booking) return res.status(404).json({ message: 'Booking not found' });
     res.json({ data: booking });
   } catch (error) {
@@ -47,10 +44,10 @@ bookingRoute.get('/bookings/:id', async (req, res) => {
 bookingRoute.patch('/bookings/:id/status', writeLimiter, async (req, res) => {
   try {
     const { status } = req.body;
-    const booking = await Booking.findByIdAndUpdate(
-      req.params.id,
+    const booking = await Booking.findOneAndUpdate(
+      { _id: req.params.id, ...ownRecords(req.user, 'createdBy') },
       { status, updatedAt: new Date() },
-      { new: true }
+      { returnDocument: 'after', runValidators: true }
     );
     if (!booking) return res.status(404).json({ message: 'Booking not found' });
     res.json({ message: 'Booking updated', data: booking });

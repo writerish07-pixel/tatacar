@@ -1,7 +1,8 @@
 import mongoose from 'mongoose';
+import documentId from '../mixins/documentId.js';
 
 const bookingSchema = new mongoose.Schema({
-  bookingId: { type: String, unique: true, trim: true },
+  bookingId: { type: String, unique: true, trim: true, default: () => documentId('BKG') },
   leadId: { type: mongoose.Schema.Types.ObjectId, ref: 'Lead' },
   quotationId: { type: mongoose.Schema.Types.ObjectId, ref: 'Quotation' },
   vehicleId: { type: mongoose.Schema.Types.ObjectId, ref: 'Vehicle' },

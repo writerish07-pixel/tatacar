@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, TaskPriority, TaskStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { EventsService } from '../events/events.service';
@@ -97,10 +97,18 @@ export class TasksService {
   }
 
   async complete(userId: string, taskId: string): Promise<{ id: string; status: TaskStatus }> {
+    const task = await this.prisma.task.findFirst({ where: { id: taskId, assignedToId: userId } });
+    if (!task) {
+      throw new NotFoundException('Task not found');
+    }
+    // Workflow tasks close themselves when the real work is recorded.
+    if (task.entityType) {
+      throw new BadRequestException('Open this task and finish the work; it will close by itself');
+    }
     const updated = await this.prisma.task.update({
       where: { id: taskId },
       data: { status: TaskStatus.COMPLETED, completedAt: new Date() },
-      select: { id: true, status: true, assignedToId: true },
+      select: { id: true, status: true },
     });
     await this.events.emit({
       eventType: 'task.completed',

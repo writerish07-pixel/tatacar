@@ -15,7 +15,7 @@ import type { AccessTokenClaims } from '../auth/jwt.strategy';
  * personal room `user:{id}`. Staff notifications are in-app only — never
  * WhatsApp/Telegram.
  */
-@WebSocketGateway({ namespace: '/notifications', cors: { origin: '*' } })
+@WebSocketGateway({ namespace: '/notifications', cors: { origin: process.env.CORS_ORIGIN || false } })
 export class NotificationsGateway implements OnGatewayConnection {
   private readonly logger = new Logger(NotificationsGateway.name);
 

@@ -1,4 +1,5 @@
-import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus, Logger } from '@nestjs/common';
+import { ArgumentsHost, Catch, ConflictException, ExceptionFilter, HttpException, HttpStatus, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import type { Response } from 'express';
 import { ErrorCode, errorCodeForStatus } from '../constants/error-codes';
 import type { RequestWithContext } from '../types';
@@ -31,6 +32,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const response = ctx.getResponse<Response>();
     const request = ctx.getRequest<RequestWithContext>();
 
+    const duplicate = exception instanceof Prisma.PrismaClientKnownRequestError && exception.code === 'P2002';
+    if (duplicate) {
+      exception = new ConflictException('This is already saved. Refresh and check');
+    }
     const status = exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
     const { message, details, code } = this.extract(exception, status);
 

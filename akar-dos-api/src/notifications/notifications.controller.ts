@@ -13,6 +13,11 @@ export class NotificationsController {
     return this.notifications.listForUser(user.id, query);
   }
 
+  @Post('read-all')
+  readAll(@CurrentUser() user: AuthenticatedUser) {
+    return this.notifications.markAllRead(user.id);
+  }
+
   @Post(':id/read')
   read(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
     return this.notifications.markRead(user.id, id);

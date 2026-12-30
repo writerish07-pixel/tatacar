@@ -60,6 +60,14 @@ export class NotificationsService {
     return PaginatedResult.of(rows, total, query.page, query.pageSize);
   }
 
+  async markAllRead(userId: string): Promise<{ read: number }> {
+    const { count } = await this.prisma.notification.updateMany({
+      where: { targetUserId: userId, status: NotificationStatus.UNREAD },
+      data: { status: NotificationStatus.READ, readAt: new Date() },
+    });
+    return { read: count };
+  }
+
   async markRead(userId: string, id: string): Promise<{ id: string; status: NotificationStatus }> {
     await this.assertOwnership(userId, id);
     const updated = await this.prisma.notification.update({

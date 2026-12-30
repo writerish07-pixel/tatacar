@@ -4,13 +4,15 @@ import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
 
+const PASSWORD = process.env.SEED_PASSWORD ?? '';
+
 /**
  * End-to-end tests for the Milestone 1 foundation. Runs against the seeded
  * database (npm run db:seed). Covers: login for seed users, the unified
  * envelope, JWT-protected routes, RBAC denial, audit-on-login, My Work,
  * refresh rotation, and health.
  */
-describe('AKAR DOS — M1 foundation (e2e)', () => {
+describe('AKAR DOS foundation (e2e)', () => {
   let app: INestApplication;
   let prisma: PrismaService;
   let httpServer: ReturnType<INestApplication['getHttpServer']>;
@@ -49,11 +51,11 @@ describe('AKAR DOS — M1 foundation (e2e)', () => {
 
   it('logs in every seeded role', async () => {
     const creds: Array<[string, string]> = [
-      ['GM_01', 'Gm@12345'],
-      ['RECEPTION_01', 'Rec@12345'],
-      ['SALES_01', 'Sales@123'],
-      ['CASHIER_MANAGER_01', 'Cash@123'],
-      ['PDI_MANAGER_01', 'Pdi@1234'],
+      ['GM_01', PASSWORD],
+      ['RECEPTION_01', PASSWORD],
+      ['SALES_01', PASSWORD],
+      ['CASHIER_MANAGER_01', PASSWORD],
+      ['PDI_MANAGER_01', PASSWORD],
     ];
     for (const [userId, password] of creds) {
       const res = await login(userId, password);
@@ -76,7 +78,7 @@ describe('AKAR DOS — M1 foundation (e2e)', () => {
 
   it('writes an audit log row on successful login', async () => {
     const before = await prisma.auditLog.count({ where: { event: 'auth.login' } });
-    await login('SALES_01', 'Sales@123');
+    await login('SALES_01', PASSWORD);
     const after = await prisma.auditLog.count({ where: { event: 'auth.login' } });
     expect(after).toBeGreaterThan(before);
   });
@@ -88,7 +90,7 @@ describe('AKAR DOS — M1 foundation (e2e)', () => {
   });
 
   it('returns the current user on GET /auth/me', async () => {
-    const { body } = await login('GM_01', 'Gm@12345');
+    const { body } = await login('GM_01', PASSWORD);
     const res = await request(httpServer)
       .get('/api/v1/auth/me')
       .set('Authorization', `Bearer ${body.data.accessToken}`);
@@ -97,14 +99,14 @@ describe('AKAR DOS — M1 foundation (e2e)', () => {
   });
 
   it('enforces RBAC: SALES cannot list users, GM can', async () => {
-    const sales = await login('SALES_01', 'Sales@123');
+    const sales = await login('SALES_01', PASSWORD);
     const denied = await request(httpServer)
       .get('/api/v1/users')
       .set('Authorization', `Bearer ${sales.body.data.accessToken}`);
     expect(denied.status).toBe(403);
     expect(denied.body.error.code).toBe('FORBIDDEN');
 
-    const gm = await login('GM_01', 'Gm@12345');
+    const gm = await login('GM_01', PASSWORD);
     const allowed = await request(httpServer)
       .get('/api/v1/users?page=1&pageSize=5')
       .set('Authorization', `Bearer ${gm.body.data.accessToken}`);
@@ -114,7 +116,7 @@ describe('AKAR DOS — M1 foundation (e2e)', () => {
   });
 
   it('returns My Work buckets for an authenticated user', async () => {
-    const { body } = await login('SALES_01', 'Sales@123');
+    const { body } = await login('SALES_01', PASSWORD);
     const res = await request(httpServer)
       .get('/api/v1/tasks/my-work')
       .set('Authorization', `Bearer ${body.data.accessToken}`);
@@ -126,7 +128,7 @@ describe('AKAR DOS — M1 foundation (e2e)', () => {
   });
 
   it('rotates tokens on refresh and invalidates the old refresh token', async () => {
-    const { body } = await login('TL_01', 'Tl@12345');
+    const { body } = await login('TL_01', PASSWORD);
     const first = body.data.refreshToken;
     const refreshed = await request(httpServer).post('/api/v1/auth/refresh').send({ refreshToken: first });
     expect(refreshed.status).toBe(200);
@@ -139,7 +141,7 @@ describe('AKAR DOS — M1 foundation (e2e)', () => {
   it('rejects unknown body fields (whitelist) on login', async () => {
     const res = await request(httpServer)
       .post('/api/v1/auth/login')
-      .send({ userId: 'GM_01', password: 'Gm@12345', injected: 'x' });
+      .send({ userId: 'GM_01', password: PASSWORD, injected: 'x' });
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe('VALIDATION_ERROR');
   });

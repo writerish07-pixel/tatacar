@@ -1,0 +1,486 @@
+import '../src/timezone';
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import { AppModule } from '../src/app.module';
+import { PrismaService } from '../src/prisma/prisma.service';
+import { ControlService } from '../src/showroom/control.service';
+
+const PASSWORD = process.env.SEED_PASSWORD ?? '';
+const RUN = Date.now().toString(36).toUpperCase();
+const CAR = `Test ${RUN}`;
+const DAY = 86400000;
+
+/** Follows real customers through the showroom, one login per desk. */
+describe('Showroom journey (e2e)', () => {
+  let app: INestApplication;
+  let prisma: PrismaService;
+  const tokens: Record<string, string> = {};
+  const ids: Record<string, string> = {};
+  let mobile = 6000000000 + (Date.now() % 1000000000);
+
+  const call = async (who: string, method: 'get' | 'post' | 'patch', path: string, body?: object) => {
+    const r = request(app.getHttpServer())[method](`/api/v1${path}`).set('Authorization', `Bearer ${tokens[who]}`);
+    return body ? r.send(body) : r;
+  };
+  const ok = async (who: string, method: 'get' | 'post' | 'patch', path: string, body?: object) => {
+    const res = await call(who, method, path, body);
+    if (res.status >= 300) throw new Error(`${who} ${method} ${path} → ${res.status} ${JSON.stringify(res.body.error)}`);
+    return res.body.data;
+  };
+  const refuse = async (status: number, who: string, method: 'get' | 'post' | 'patch', path: string, body?: object) => {
+    const res = await call(who, method, path, body);
+    expect([path, res.status, res.body.error?.message]).toEqual([path, status, expect.any(String)]);
+    return res.body.error.message as string;
+  };
+  const tasksOf = async (who: string, entityId: string) => {
+    const w = await ok(who, 'get', '/tasks/my-work');
+    return [...w.actionRequired, ...w.overdue, ...w.dueToday].filter((t) => t.entityId === entityId).map((t) => t.type as string);
+  };
+
+  const newLead = async (over: object = {}) =>
+    ok('RECEPTION', 'post', '/leads', { name: `Customer ${mobile}`, mobile: String(mobile++), source: 'Walk-in', model: CAR, fuel: 'Petrol', consent: true, assignedToId: ids.SALES, ...over });
+  const priceId = async () => (await prisma.priceListItem.findFirstOrThrow({ where: { model: CAR, variant: 'XZ' } })).id;
+  const quoteBody = async (over: object = {}) => ({ priceListId: await priceId(), colour: 'White', chosenCodes: [], additionalDiscount: 0, accessoryIds: [], ...over });
+  const newBooking = async (over: object = {}, book: object = {}) => {
+    const lead = await newLead();
+    const q = await ok('SALES', 'post', `/leads/${lead.id}/quotations`, await quoteBody(over));
+    const b = await ok('SALES', 'post', '/bookings', { quotationId: q.id, purchaseMode: 'OWN_FUNDS', ...book });
+    return { leadId: lead.id as string, id: b.id as string, total: q.total as number, quotationId: q.id as string };
+  };
+  const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  const send = (who: string, path: string, fields: Record<string, string>, file: Buffer | null = PNG) => {
+    const q = request(app.getHttpServer()).post(`/api/v1${path}`).set('Authorization', `Bearer ${tokens[who]}`);
+    for (const [k, v] of Object.entries(fields)) void q.field(k, v);
+    return file ? q.attach('file', file, 'photo.png') : q;
+  };
+  const DOCS = { nameOnPapers: 'Test Buyer', pan: 'ABCDE1234F', termsAccepted: true };
+  const papers = async (b: { leadId: string; id: string }) => {
+    for (const kind of ['PAN card', 'Address proof']) expect((await send('SALES', `/leads/${b.leadId}/documents`, { kind })).status).toBe(201);
+    await step('SALES', b.id, 'DOCUMENTS', DOCS);
+  };
+  /** A booking whose papers are in and whose price is fine: ready for money. */
+  const readyBooking = async (over: object = {}, book: object = {}) => {
+    const b = await newBooking(over, book);
+    await papers(b);
+    return b;
+  };
+  const pay = async (id: string, amount: number, mode = 'BANK') => {
+    const p = await ok('CASHIER', 'post', `/bookings/${id}/payments`, { amount, mode, reference: `REF${mobile++}` });
+    await ok('ACCOUNTS', 'post', `/payments/${p.id}/decision`, { approve: true });
+    return p;
+  };
+  const booking = (id: string, who = 'GM') => ok(who, 'get', `/bookings/${id}`);
+  const step = (who: string, id: string, code: string, data: object = {}) => ok(who, 'post', `/bookings/${id}/steps/${code}`, { data });
+  const stock = (rows: object[]) => ok('GM', 'post', '/import/stock', { rows });
+  const unit = (vin: string, date: string, over: object = {}) => ({ 'Chassis No.': `${RUN}${vin}`, Model: CAR, Fuel: 'Petrol', Variant: 'XZ', Color: 'White', Year: 2026, 'Stock Date': date, ...over });
+  const statuses = async (id: string) => Object.fromEntries((await booking(id)).steps.map((s: { code: string; status: string }) => [s.code, s.status]));
+
+  beforeAll(async () => {
+    process.env.DISABLE_THROTTLE = '1';
+    process.env.DISABLE_REMINDERS = '1';
+    const ref = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = ref.createNestApplication();
+    app.setGlobalPrefix('api/v1');
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+    prisma = app.get(PrismaService);
+    await app.listen(0);
+    const logins: Record<string, string> = {
+      GM: 'GM_01', RECEPTION: 'RECEPTION_01', TL: 'TL_01', SALES: 'SALES_01', SALES2: 'SALES_02', EV: 'EV_MANAGER_01', PV: 'PV_MANAGER_01', CASHIER: 'CASHIER_MANAGER_01',
+      ACCOUNTS: 'ACCOUNTS_MANAGER_01', FINANCE: 'FIN_MANAGER_01', ACCESSORIES: 'ACCESSORIES_MANAGER_01', PDI: 'PDI_MANAGER_01', DRIVES: 'TD_COORDINATOR_01', INSURANCE: 'INSURANCE_01', RTO: 'RTO_01', CRM: 'CRM_01',
+    };
+    await Promise.all(
+      Object.entries(logins).map(async ([k, userId]) => {
+        const res = await request(app.getHttpServer()).post('/api/v1/auth/login').send({ userId, password: PASSWORD });
+        tokens[k] = res.body.data.accessToken;
+        ids[k] = res.body.data.user.id;
+      }),
+    );
+    const prices = await ok('GM', 'post', '/import/prices', {
+      rows: [
+        { Model: CAR, Fuel: 'Petrol', Variant: 'XZ', Year: 2026, 'Ex-Showroom': '8,00,000', Colours: 'White, Queue Blue, Race Red, Journey Grey, Reopen Black, Nobody Has This', 'Discount: Consumer': 20000, 'Charge: Road tax': 70000, 'Optional: Extended warranty': 10000 },
+        { Model: CAR, Fuel: 'Petrol', Variant: 'XM', Year: 2026, 'Ex-Showroom': 'abc' },
+      ],
+    });
+    expect(prices).toEqual({ added: 1, updated: 0, errors: [{ row: 3, message: 'Ex-showroom price is not a number' }] });
+    await ok('GM', 'post', '/import/accessories', { rows: [{ Name: `Mats ${RUN}`, Price: 2500 }, { Name: `Cover ${RUN}`, Price: 4000 }] });
+    await ok('GM', 'patch', '/settings', { values: { cashLimit: 200000, panAbove: 500000, cancellationCharge: 3000, deliverOnBankOrder: false, bookingDocuments: 'PAN card, address proof' } });
+  }, 30000);
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('gives a walk-in to a salesperson, blocks duplicates and keeps customers private', async () => {
+    const lead = await newLead();
+    expect(await tasksOf('SALES', lead.id)).toEqual(['FIRST_CONTACT']);
+    const { mobile: number } = await prisma.lead.findUniqueOrThrow({ where: { id: lead.id } });
+    expect(await refuse(409, 'RECEPTION', 'post', '/leads', { name: 'Again', mobile: number, source: 'Walk-in', model: CAR, fuel: 'Petrol', consent: true })).toContain('Sales Consultant');
+
+    await refuse(404, 'SALES2', 'get', `/leads/${lead.id}`);
+    await refuse(404, 'EV', 'get', `/leads/${lead.id}`);
+    await refuse(404, 'SALES2', 'post', `/leads/${lead.id}/lost`, { reason: 'stealing' });
+    await refuse(403, 'CASHIER', 'get', '/leads');
+    for (const who of ['TL', 'PV', 'GM']) await ok(who, 'get', `/leads/${lead.id}`);
+
+    await ok('SALES', 'post', `/leads/${lead.id}/follow-up`, { type: 'VISIT', note: 'Likes the car', nextFollowUpAt: new Date(Date.now() + 3 * DAY).toISOString(), grade: 'HOT' });
+    expect(await tasksOf('SALES', lead.id)).toEqual(['FOLLOW_UP']);
+    await refuse(400, 'SALES', 'post', `/leads/${lead.id}/follow-up`, { type: 'CALL', note: 'Backdated', nextFollowUpAt: new Date(Date.now() - DAY).toISOString() });
+  });
+
+  it('creates only one enquiry when reception presses save twice', async () => {
+    const body = { name: 'Twice', mobile: String(mobile++), source: 'Walk-in', model: CAR, fuel: 'petrol', consent: true };
+    const res = await Promise.all([1, 2, 3].map(() => call('RECEPTION', 'post', '/leads', body)));
+    expect(res.map((r) => r.status).sort()).toEqual([201, 409, 409]);
+  });
+
+  it('runs a test drive with a waiting list, a slot clash and odometer checks', async () => {
+    const a = await newLead();
+    const b = await newLead();
+    const first = await ok('SALES', 'post', `/leads/${a.id}/test-drive`, {});
+    const second = await ok('SALES', 'post', `/leads/${b.id}/test-drive`, {});
+    expect(first.status).toBe('WAITLISTED');
+    await stock([unit('DEMO1', '01/06/2026', { Status: 'Demo' })]);
+    expect(await tasksOf('DRIVES', first.id)).toEqual(['PREPARE_DRIVE']);
+    const demo = await prisma.inventoryUnit.findUniqueOrThrow({ where: { vin: `${RUN}DEMO1` } });
+    const at = new Date(Date.now() + 3600000).toISOString();
+    const both = await Promise.all([first, second].map((d) => call('DRIVES', 'post', `/test-drives/${d.id}/schedule`, { unitId: demo.id, scheduledAt: at })));
+    expect(both.map((r) => r.status).sort()).toEqual([201, 409]);
+    // Whoever is ready first gets the car; the other must wait for it.
+    const ready = await Promise.all([first, second].map((d) => call('DRIVES', 'post', `/test-drives/${d.id}/ready`, { unitId: demo.id })));
+    expect(ready.map((r) => r.status).sort()).toEqual([201, 409]);
+    const won = ready[0].status === 201 ? { drive: first, lead: a, other: second } : { drive: second, lead: b, other: first };
+    expect(await tasksOf('SALES', won.drive.id)).toEqual(['GIVE_DRIVE']);
+    expect((await ok('SALES2', 'get', '/test-drives')).drives.map((d: { id: string }) => d.id)).not.toContain(won.drive.id);
+    const out = { licenceNo: 'RJ1420200001234', kmOut: 100 };
+    await refuse(404, 'SALES2', 'post', `/test-drives/${won.drive.id}/out`, out);
+    await refuse(409, 'SALES', 'post', `/test-drives/${won.other.id}/out`, out);
+    await ok('SALES', 'post', `/test-drives/${won.drive.id}/out`, out);
+    await refuse(400, 'SALES', 'post', `/test-drives/${won.drive.id}/in`, { kmIn: 90, feedback: 'Good' });
+    await ok('SALES', 'post', `/test-drives/${won.drive.id}/in`, { kmIn: 112, feedback: 'Smooth' });
+    expect(await tasksOf('SALES', won.lead.id)).toContain('MAKE_QUOTATION');
+    await ok('DRIVES', 'post', `/test-drives/${won.other.id}/ready`, { unitId: demo.id });
+  });
+
+  it('books from the saved quotation, takes papers, then sends extra discount to the right senior', async () => {
+    const lead = await newLead();
+    const { mobile: number } = await prisma.lead.findUniqueOrThrow({ where: { id: lead.id } });
+    const q = await ok('SALES', 'post', `/leads/${lead.id}/quotations`, await quoteBody({ chosenCodes: ['DISCOUNT:CONSUMER'], additionalDiscount: 5000 }));
+    expect(q).toMatchObject({ status: 'PENDING_APPROVAL', total: 845000 });
+    const found = await ok('SALES', 'get', `/quotations?q=${number}`);
+    expect(found.map((x: { id: string }) => x.id)).toEqual([q.id]);
+    expect(await ok('SALES2', 'get', `/quotations?q=${number}`)).toEqual([]);
+    await refuse(409, 'GM', 'post', `/quotations/${q.id}/decision`, { approve: true });
+
+    const b = { ...(await ok('SALES', 'post', '/bookings', { quotationId: q.id, purchaseMode: 'OWN_FUNDS' })), leadId: lead.id };
+    expect(await refuse(400, 'SALES', 'post', `/bookings/${b.id}/steps/DOCUMENTS`, { data: DOCS })).toContain('PAN card, address proof');
+    await refuse(409, 'GM', 'post', `/quotations/${q.id}/decision`, { approve: true });
+    expect(await tasksOf('GM', q.id)).toEqual([]);
+    await papers(b);
+    expect(await tasksOf('GM', q.id)).toEqual(['APPROVE_QUOTE']);
+    expect((await send('SALES', `/bookings/${b.id}/proof`, { amount: '5000', mode: 'UPI', reference: `EARLY${RUN}` })).status).toBe(409);
+    await refuse(403, 'SALES', 'post', `/quotations/${q.id}/decision`, { approve: true });
+    await refuse(403, 'TL', 'post', `/quotations/${q.id}/decision`, { approve: true });
+    await refuse(400, 'GM', 'post', `/quotations/${q.id}/decision`, { approve: false });
+    await ok('GM', 'post', `/quotations/${q.id}/decision`, { approve: false, note: 'Too much' });
+    expect((await booking(b.id)).status).toBe('CANCELLED');
+    expect(await tasksOf('GM', q.id)).toEqual([]);
+    expect(await tasksOf('SALES', lead.id)).toContain('MAKE_QUOTATION');
+
+    // Quoted again, booked again: the papers are still there, and the team leader may approve this one.
+    await ok('GM', 'patch', `/users/${ids.TL}`, { discountCap: 6000 });
+    const q2 = await ok('SALES', 'post', `/leads/${lead.id}/quotations`, await quoteBody({ additionalDiscount: 4000 }));
+    await refuse(409, 'SALES', 'post', '/bookings', { quotationId: q.id, purchaseMode: 'OWN_FUNDS' });
+    const b2 = await ok('SALES', 'post', '/bookings', { quotationId: q2.id, purchaseMode: 'OWN_FUNDS' });
+    await step('SALES', b2.id, 'DOCUMENTS', DOCS);
+    expect(await tasksOf('TL', q2.id)).toEqual(['APPROVE_QUOTE']);
+    expect(await tasksOf('GM', q2.id)).toEqual([]);
+    const twice = await Promise.all([1, 2].map(() => call('TL', 'post', `/quotations/${q2.id}/decision`, { approve: true })));
+    expect(twice.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(await tasksOf('SALES', b2.id)).toEqual(['BOOKING_PROOF']);
+    await ok('GM', 'patch', `/users/${ids.TL}`, { discountCap: 0 });
+  });
+
+  it('takes the payment proof with its photo, and lets Accounts confirm or reject it', async () => {
+    const b = await readyBooking();
+    const good = { amount: '11000', mode: 'UPI', reference: `PROOF${RUN}` };
+    expect((await send('SALES', `/bookings/${b.id}/proof`, good, null)).status).toBe(400);
+    expect((await send('SALES', `/bookings/${b.id}/proof`, good, Buffer.from('<html><script>alert(1)</script>'))).status).toBe(400);
+    expect((await booking(b.id)).payments).toEqual([]);
+    expect((await send('SALES2', `/bookings/${b.id}/proof`, good)).status).toBe(404);
+    const saved = await send('SALES', `/bookings/${b.id}/proof`, good);
+    expect(saved.status).toBe(201);
+    expect((await statuses(b.id)).BOOKING_PROOF).toBe('DONE');
+    const id = saved.body.data.id as string;
+    const row = (await ok('ACCOUNTS', 'get', '/money')).pending.find((p: { id: string }) => p.id === id);
+    const file = await ok('ACCOUNTS', 'get', `/documents/${row.proof.id}`);
+    expect(Buffer.from(file.base64, 'base64').equals(PNG)).toBe(true);
+    await ok('ACCOUNTS', 'post', `/payments/${id}/decision`, { approve: false, note: 'Not in bank' });
+    expect((await statuses(b.id)).BOOKING_PROOF).toBe('READY');
+    expect(await tasksOf('SALES', b.id)).toEqual(['BOOKING_PROOF']);
+    const again = await send('SALES', `/bookings/${b.id}/proof`, good);
+    await refuse(403, 'SALES', 'post', `/payments/${again.body.data.id}/decision`, { approve: true });
+    await ok('ACCOUNTS', 'post', `/payments/${again.body.data.id}/decision`, { approve: true });
+    expect((await booking(b.id)).paid).toBe(11000);
+  });
+
+  it('shows customer papers only to the desks that need them', async () => {
+    const b = await readyBooking();
+    const [doc] = (await booking(b.id, 'SALES')).documents;
+    for (const who of ['SALES', 'ACCOUNTS', 'INSURANCE', 'RTO', 'FINANCE', 'GM']) await ok(who, 'get', `/documents/${doc.id}`);
+    for (const who of ['SALES2', 'EV', 'CASHIER']) await refuse(404, who, 'get', `/documents/${doc.id}`);
+    for (const who of ['PDI', 'ACCESSORIES', 'RECEPTION', 'CRM']) await refuse(403, who, 'get', `/documents/${doc.id}`);
+    expect((await booking(b.id, 'PDI')).documents).toEqual([]);
+    expect((await ok('RECEPTION', 'get', `/leads/${b.leadId}`)).documents).toEqual([]);
+    const remove = await request(app.getHttpServer()).delete(`/api/v1/documents/${doc.id}`).set('Authorization', `Bearer ${tokens.SALES}`);
+    expect(remove.status).toBe(409);
+    expect(await prisma.auditLog.count({ where: { entityId: doc.id, event: 'document.viewed' } })).toBe(6);
+  });
+
+  it('gives every desk its own dashboard', async () => {
+    for (const who of Object.keys(tokens)) {
+      const tiles = await ok(who, 'get', '/dashboard');
+      expect([who, tiles.length > 0]).toEqual([who, true]);
+    }
+  });
+
+  it('protects the money: two people, real balance, cash limit, one receipt per reference', async () => {
+    const b = await readyBooking();
+    await refuse(403, 'SALES', 'post', `/bookings/${b.id}/payments`, { amount: 100, mode: 'CASH' });
+    expect(await refuse(400, 'CASHIER', 'post', `/bookings/${b.id}/payments`, { amount: 200000, mode: 'CASH' })).toContain('below');
+    await refuse(400, 'CASHIER', 'post', `/bookings/${b.id}/payments`, { amount: 900000, mode: 'BANK', reference: `BIG${RUN}` });
+    await refuse(400, 'CASHIER', 'post', `/bookings/${b.id}/payments`, { amount: 100, mode: 'UPI' });
+    const twice = await Promise.all([1, 2].map(() => call('CASHIER', 'post', `/bookings/${b.id}/payments`, { amount: 100000, mode: 'CASH' })));
+    expect(twice.map((r) => r.status).sort()).toEqual([201, 400]);
+    const p = await ok('CASHIER', 'post', `/bookings/${b.id}/payments`, { amount: 11000, mode: 'UPI', reference: `utr${RUN}` });
+    await refuse(409, 'CASHIER', 'post', `/bookings/${b.id}/payments`, { amount: 11000, mode: 'UPI', reference: `UTR${RUN}` });
+    await refuse(403, 'CASHIER', 'post', `/payments/${p.id}/decision`, { approve: true });
+    const g = await ok('GM', 'post', `/bookings/${b.id}/payments`, { amount: 500, mode: 'CARD', reference: `C${RUN}` });
+    await refuse(403, 'GM', 'post', `/payments/${g.id}/decision`, { approve: true });
+    const decided = await Promise.all([1, 2].map(() => call('ACCOUNTS', 'post', `/payments/${p.id}/decision`, { approve: true })));
+    expect(decided.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect((await booking(b.id)).paid).toBe(11000);
+  });
+
+  it('allots the oldest car to the first to pay, never the same car twice, and passes a freed car on', async () => {
+    const colour = 'Queue Blue';
+    const [a, b, c] = [await readyBooking({ colour }), await readyBooking({ colour }), await readyBooking({ colour })];
+    await pay(a.id, 5000);
+    await pay(b.id, 5000);
+    expect((await booking(b.id)).queuePlace).toBe(2);
+    await stock([unit('NEWER', '15/11/2026', { Color: colour }), unit('OLDER', '15/08/2026', { Color: 'QUEUE BLUE' })]);
+    // Both arrived in one upload, so the oldest goes to the first in the queue.
+    expect((await booking(a.id)).unit.vin).toBe(`${RUN}OLDER`);
+    expect((await booking(b.id)).unit.vin).toBe(`${RUN}NEWER`);
+    await pay(c.id, 5000);
+    expect((await booking(c.id)).unit).toBeNull();
+
+    const bad = await stock([unit('OLDER', '15/08/2026', { Color: 'Red' })]);
+    expect(bad.errors[0].message).toContain('already allocated');
+    await refuse(400, 'GM', 'post', `/stock/${(await booking(a.id)).unit.id}/status`, { status: 'AVAILABLE', reason: 'free it' });
+
+    await ok('SALES', 'post', `/bookings/${a.id}/cancel`, { reason: 'Changed mind' });
+    await refuse(403, 'SALES', 'post', `/bookings/${a.id}/cancel/decision`, { approve: true });
+    const done = await ok('PV', 'post', `/bookings/${a.id}/cancel/decision`, { approve: true });
+    expect(done.refundDue).toBe(2000);
+    expect((await booking(c.id)).unit.vin).toBe(`${RUN}OLDER`);
+    expect(await tasksOf('ACCOUNTS', a.id)).toEqual(['REFUND']);
+    await ok('ACCOUNTS', 'post', `/bookings/${a.id}/refund`, { reference: 'NEFT1' });
+    await refuse(409, 'ACCOUNTS', 'post', `/bookings/${a.id}/refund`, { reference: 'NEFT2' });
+  });
+
+  it('gives one free car to exactly one of many bookings paid at the same moment', async () => {
+    const colour = 'Race Red';
+    await stock([unit('RACE', '01/09/2026', { Color: colour })]);
+    const all = await Promise.all([1, 2, 3, 4].map(() => readyBooking({ colour })));
+    const slips = await Promise.all(all.map((b) => ok('CASHIER', 'post', `/bookings/${b.id}/payments`, { amount: 5000, mode: 'BANK', reference: `R${mobile++}` })));
+    const res = await Promise.all(slips.map((p) => call('ACCOUNTS', 'post', `/payments/${p.id}/decision`, { approve: true })));
+    expect(res.map((r) => r.status)).toEqual([201, 201, 201, 201]);
+    const cars = await Promise.all(all.map(async (b) => (await booking(b.id)).unit?.vin ?? null));
+    expect(cars.filter(Boolean)).toEqual([`${RUN}RACE`]);
+  });
+
+  it('takes a car bought on loan from booking to delivery, one desk at a time', async () => {
+    const colour = 'Journey Grey';
+    await stock([unit('JOURNEY', '01/10/2026', { Color: colour })]);
+    const mats = await prisma.accessory.findFirstOrThrow({ where: { name: `Mats ${RUN}` } });
+    const cover = await prisma.accessory.findFirstOrThrow({ where: { name: `Cover ${RUN}` } });
+    const b = await newBooking({ colour, accessoryIds: [mats.id] }, { purchaseMode: 'LOAN' });
+    expect(await tasksOf('ACCESSORIES', b.id)).toEqual([]);
+    for (const kind of ['PAN card', 'Address proof']) await send('SALES', `/leads/${b.leadId}/documents`, { kind });
+    expect(await refuse(400, 'SALES', 'post', `/bookings/${b.id}/steps/DOCUMENTS`, { data: { ...DOCS, pan: '' } })).toContain('PAN');
+    await refuse(403, 'PDI', 'post', `/bookings/${b.id}/steps/DOCUMENTS`, { data: DOCS });
+    await refuse(404, 'SALES2', 'post', `/bookings/${b.id}/steps/DOCUMENTS`, { data: DOCS });
+    await step('SALES', b.id, 'DOCUMENTS', DOCS);
+    expect(await tasksOf('ACCESSORIES', b.id)).toEqual(['ACCESSORY_ORDER']);
+    await pay(b.id, 11000);
+    expect(await tasksOf('PDI', b.id)).toEqual(['PDI']);
+
+    const pan = (d: { steps: Array<{ code: string; data: { pan?: string } }> }) => d.steps.find((s) => s.code === 'DOCUMENTS')?.data.pan;
+    expect(pan(await booking(b.id, 'ACCOUNTS'))).toBe('ABCDE1234F');
+    expect(pan(await booking(b.id, 'PDI'))).toBeUndefined();
+
+    await ok('ACCESSORIES', 'post', `/bookings/${b.id}/accessories`, { accessoryIds: [mats.id, cover.id] });
+    await step('ACCESSORIES', b.id, 'ACCESSORY_ORDER');
+    await refuse(409, 'SALES', 'post', `/bookings/${b.id}/accessories`, { accessoryIds: [] });
+    const total = b.total + 4000;
+    expect((await booking(b.id)).total).toBe(total);
+
+    await refuse(400, 'FINANCE', 'post', `/bookings/${b.id}/steps/LOAN`, { data: { bank: 'Bank', loanAmount: 9999999, deliveryOrderNo: 'DO1' } });
+    await step('FINANCE', b.id, 'LOAN', { bank: 'Bank', loanAmount: 600000, deliveryOrderNo: 'DO1' });
+    await step('PDI', b.id, 'PDI', { vin: true, body: true, tyres: true, electricals: true, fluids: true, kit: true, odometer: 9 });
+    await refuse(409, 'ACCOUNTS', 'post', `/bookings/${b.id}/steps/INVOICE`, { data: { invoiceNo: 'I1', invoiceAmount: 1 } });
+    await refuse(403, 'GM', 'post', `/bookings/${b.id}/steps/FULL_PAYMENT`, { data: {} });
+    await pay(b.id, 600000, 'LOAN');
+    await pay(b.id, total - 611000);
+
+    await step('ACCOUNTS', b.id, 'INVOICE', { invoiceNo: 'I1', invoiceAmount: 800000 });
+    await step('ACCESSORIES', b.id, 'ACCESSORY_FIT', { fitted: true, checked: true });
+    await step('INSURANCE', b.id, 'INSURANCE', { insurer: 'Insurer', policyNo: 'P1', customerChose: true });
+    await step('RTO', b.id, 'REGISTRATION', { applicationNo: 'A1', registrationNo: 'RJ14AB1234', platesFitted: true });
+    await step('PDI', b.id, 'FINAL_CHECK', { clean: true, accessories: true, fuel: true, papers: true });
+    const delivery = { receivedBy: 'Test Buyer', keys: true, explained: true };
+    const desks = { SALES: 'SALES', CASHIER: 'CASHIER', ACCOUNTS: 'ACCOUNTS', FINANCE: 'FINANCE', ACCESSORIES: 'ACCESSORIES', PDI: 'PDI', INSURANCE: 'INSURANCE', RTO: 'REGISTRATION' };
+    // All eight desks press at the same moment.
+    await refuse(409, 'GM', 'post', `/bookings/${b.id}/steps/DELIVERY`, { data: delivery });
+    await Promise.all(Object.entries(desks).map(([who, code]) => step(who, b.id, `NOC_${code}`, { noDues: true })));
+    expect(await tasksOf('GM', b.id)).toEqual(['DELIVERY']);
+    await refuse(403, 'SALES', 'post', `/bookings/${b.id}/steps/DELIVERY`, { data: delivery });
+    await step('GM', b.id, 'DELIVERY', delivery);
+
+    const after = await booking(b.id);
+    expect([after.status, after.unit.status, after.balance]).toEqual(['DELIVERED', 'DELIVERED', 0]);
+    expect((await prisma.lead.findUniqueOrThrow({ where: { id: b.leadId } })).stage).toBe('DELIVERED');
+    await step('CRM', b.id, 'FEEDBACK', { score: 5, remark: 'Happy' });
+    await refuse(409, 'SALES', 'post', `/bookings/${b.id}/cancel`, { reason: 'too late' });
+    const trail = await prisma.auditLog.count({ where: { entityId: b.id } });
+    expect(trail).toBeGreaterThan(15);
+  });
+
+  it('makes later desks repeat their work when an inspection is reopened', async () => {
+    const colour = 'Reopen Black';
+    await stock([unit('REOPEN', '01/10/2026', { Color: colour })]);
+    const b = await readyBooking({ colour });
+    await pay(b.id, b.total);
+    await step('ACCESSORIES', b.id, 'ACCESSORY_ORDER');
+    await step('PDI', b.id, 'PDI', { vin: true, body: true, tyres: true, electricals: true, fluids: true, kit: true, odometer: 9 });
+    let s = await statuses(b.id);
+    expect([s.LOAN, s.ACCESSORY_FIT, s.FULL_PAYMENT, s.INVOICE]).toEqual(['SKIPPED', 'SKIPPED', 'DONE', 'READY']);
+    await refuse(403, 'SALES', 'post', `/bookings/${b.id}/steps/PDI/reopen`, { reason: 'scratch' });
+    await refuse(409, 'SALES', 'post', `/bookings/${b.id}/colour`, { colour: 'White' });
+    await ok('GM', 'post', `/bookings/${b.id}/steps/PDI/reopen`, { reason: 'Scratch found' });
+    s = await statuses(b.id);
+    expect([s.PDI, s.INVOICE]).toEqual(['READY', 'LOCKED']);
+    expect(await tasksOf('ACCOUNTS', b.id)).toEqual([]);
+    await ok('SALES', 'post', `/bookings/${b.id}/colour`, { colour: 'Nobody Has This' });
+    expect((await booking(b.id)).unit).toBeNull();
+    expect((await prisma.inventoryUnit.findUniqueOrThrow({ where: { vin: `${RUN}REOPEN` } })).status).toBe('AVAILABLE');
+  });
+
+  it('raises a hidden booking to the GM without warning the salesperson', async () => {
+    const lead = await newLead();
+    await ok('SALES', 'post', `/leads/${lead.id}/lost`, { reason: 'Not interested' });
+    await prisma.lead.update({ where: { id: lead.id }, data: { createdAt: new Date(Date.now() - 30 * DAY) } });
+    expect((await ok('CRM', 'get', '/checks')).due.map((l: { id: string }) => l.id)).toContain(lead.id);
+    const { claim } = await ok('CRM', 'post', `/checks/${lead.id}`, { outcome: 'BOOKED_WITH_US', note: 'Paid 11,000 last week' });
+    expect(claim).toBe(true);
+    expect(await tasksOf('GM', lead.id)).toEqual(['HIDDEN_BOOKING']);
+    for (const who of ['SALES', 'TL']) expect(await tasksOf(who, lead.id)).toEqual([]);
+    for (const who of ['SALES', 'TL', 'PV', 'RECEPTION']) {
+      expect(JSON.stringify(await ok(who, 'get', `/leads/${lead.id}`))).not.toMatch(/claim|CUSTOMER_CHECK|11,000/);
+    }
+    expect(JSON.stringify(await ok('GM', 'get', `/leads/${lead.id}`))).toContain('11,000');
+    await refuse(403, 'SALES', 'get', '/checks');
+    await ok('GM', 'post', `/checks/${lead.id}/close`, { reason: 'Booking made' });
+  });
+
+  it('links unknown bank money to a booking only once', async () => {
+    const b = await readyBooking();
+    const row = await ok('ACCOUNTS', 'post', '/money/unmatched', { amount: 7000, mode: 'BANK', reference: `UNK${RUN}`, receivedOn: '2026-12-01' });
+    const res = await Promise.all([1, 2].map(() => call('CASHIER', 'post', `/money/unmatched/${row.id}/resolve`, { bookingId: b.id })));
+    expect(res.map((r) => r.status).sort()).toEqual([201, 409]);
+    const { payments } = await booking(b.id);
+    expect(payments.map((p: { amount: string; status: string }) => [Number(p.amount), p.status])).toEqual([[7000, 'RECEIVED']]);
+  });
+
+  it('chases late work once', async () => {
+    const lead = await newLead();
+    await prisma.lead.update({ where: { id: lead.id }, data: { nextFollowUpAt: new Date(Date.now() - 60000) } });
+    const control = app.get(ControlService);
+    await control.sweep();
+    await control.sweep();
+    const alerts = await prisma.notification.count({ where: { entityId: lead.id, targetUserId: ids.TL, type: 'ALERT' } });
+    expect(alerts).toBe(1);
+  });
+
+  it('reports the funnel and hides it from salespeople', async () => {
+    const today = new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
+    const r = await ok('GM', 'get', `/reports?from=${today}&to=${today}`);
+    const row = r.byModel.find((m: { name: string }) => m.name === CAR);
+    expect(row).toMatchObject({ drives: 1, delivered: 1 });
+    expect(row.booked).toBeLessThanOrEqual(row.quoted);
+    await refuse(403, 'SALES', 'get', `/reports?from=${today}&to=${today}`);
+  });
+
+  it('accepts only colours the variant comes in, spelled the dealer\'s way', async () => {
+    const lead = await newLead();
+    expect(await refuse(400, 'SALES', 'post', `/leads/${lead.id}/quotations`, await quoteBody({ colour: 'Purple' }))).toContain('does not come in Purple');
+    const q = await ok('SALES', 'post', `/leads/${lead.id}/quotations`, await quoteBody({ colour: 'race red' }));
+    expect((await prisma.quotation.findUniqueOrThrow({ where: { id: q.id } })).colour).toBe('Race Red');
+    const b = await readyBooking();
+    await refuse(400, 'SALES', 'post', `/bookings/${b.id}/colour`, { colour: 'Purple' });
+    const item = (await ok('SALES', 'get', '/catalog')).prices.find((p: { model: string }) => p.model === CAR);
+    expect(item.colours).toContain('Queue Blue');
+    // Uploading prices again without the column keeps the colours.
+    await ok('GM', 'post', '/import/prices', { rows: [{ Model: CAR, Fuel: 'Petrol', Variant: 'XZ', Year: 2026, 'Ex-Showroom': 800000, 'Discount: Consumer': 20000, 'Charge: Road tax': 70000, 'Optional: Extended warranty': 10000 }] });
+    expect((await prisma.priceListItem.findUniqueOrThrow({ where: { id: item.id } })).colours).toHaveLength(6);
+  });
+
+  it('keeps the reporting line GM, sales manager, team leader, salesperson', async () => {
+    const add = (id: string, role: string, reportsToId?: string) => ok('GM', 'post', '/users', { salesTeamId: `${id}${RUN}`.toUpperCase(), name: `${id} ${RUN}`, password: 'longenough1', role, reportsToId });
+    const sm = await add('SM', 'PV_MANAGER', ids.GM);
+    const tl = await add('TL', 'TL', sm.id);
+    const one = await add('S1', 'SALES', tl.id);
+    const two = await add('S2', 'SALES', sm.id);
+    await refuse(400, 'GM', 'post', '/users', { salesTeamId: `BAD${RUN}`, name: 'Bad', password: 'longenough1', role: 'TL', reportsToId: one.id });
+    await refuse(400, 'GM', 'patch', `/users/${sm.id}`, { reportsToId: tl.id });
+    const staff = (await ok('RECEPTION', 'get', '/catalog')).staff;
+    const seen = (id: string) => staff.find((s: { id: string }) => s.id === id);
+    expect(seen(one.id)).toMatchObject({ tl: { id: tl.id }, sm: { id: sm.id }, gm: { id: ids.GM } });
+    expect(seen(two.id)).toMatchObject({ tl: null, sm: { id: sm.id }, gm: { id: ids.GM } });
+
+    // Taking turns stays inside the chosen team.
+    const give = async (teamOfId: string) => (await ok('RECEPTION', 'post', '/leads', { name: 'Team Test', mobile: String(mobile++), source: 'Walk-in', model: CAR, fuel: 'Petrol', consent: true, teamOfId }));
+    expect((await give(tl.id)).assignedTo).toBe(one.name);
+    const lead = await give(sm.id);
+    expect(lead.assignedTo).toBe(two.name);
+    expect([(await give(sm.id)).assignedTo, (await give(sm.id)).assignedTo].sort()).toEqual([one.name, two.name]);
+
+    // A salesperson straight under the manager: that manager approves, not other managers.
+    const login = await request(app.getHttpServer()).post('/api/v1/auth/login').send({ userId: `S2${RUN}`.toUpperCase(), password: 'longenough1' });
+    tokens.TWO = login.body.data.accessToken;
+    await ok('GM', 'patch', `/users/${sm.id}`, { discountCap: 9000 });
+    const q = await ok('TWO', 'post', `/leads/${lead.id}/quotations`, await quoteBody({ additionalDiscount: 3000 }));
+    const b = await ok('TWO', 'post', '/bookings', { quotationId: q.id, purchaseMode: 'OWN_FUNDS' });
+    for (const kind of ['PAN card', 'Address proof']) await send('TWO', `/leads/${lead.id}/documents`, { kind });
+    await step('TWO', b.id, 'DOCUMENTS', DOCS);
+    const asked = await prisma.task.findMany({ where: { type: 'APPROVE_QUOTE', entityId: q.id } });
+    expect(asked.map((t) => t.assignedToId)).toEqual([sm.id]);
+
+    expect(await refuse(409, 'GM', 'patch', `/users/${tl.id}`, { status: 'INACTIVE' })).toContain('report to');
+    await refuse(409, 'GM', 'patch', `/users/${sm.id}`, { role: 'SALES' });
+    // Leave the shared test database without extra people in turn.
+    await prisma.user.updateMany({ where: { id: { in: [sm.id, tl.id, one.id, two.id] } }, data: { status: 'INACTIVE' } });
+    delete tokens.TWO;
+  });
+
+  it('guards staff changes', async () => {
+    await refuse(403, 'SALES', 'patch', `/users/${ids.SALES}`, { discountCap: 100000 });
+    await refuse(400, 'GM', 'patch', `/users/${ids.GM}`, { status: 'INACTIVE' });
+    await refuse(403, 'GM', 'post', '/users', { salesTeamId: `X${RUN}`, name: 'Fake Owner', password: 'longenough1', role: 'OWNER' });
+    await refuse(409, 'GM', 'patch', `/users/${ids.SALES}`, { status: 'INACTIVE' });
+    const other = await prisma.task.findFirstOrThrow({ where: { assignedToId: ids.SALES, status: 'OPEN' } });
+    await refuse(404, 'CRM', 'post', `/tasks/${other.id}/complete`);
+    await refuse(400, 'SALES', 'post', `/tasks/${other.id}/complete`);
+  });
+});

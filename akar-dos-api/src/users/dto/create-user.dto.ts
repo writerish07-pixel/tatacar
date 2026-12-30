@@ -1,4 +1,4 @@
-import { IsEmail, IsEnum, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { IsEmail, IsEnum, IsInt, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
 import { UserRole, VehicleType } from '@prisma/client';
 
 export class CreateUserDto {
@@ -14,7 +14,7 @@ export class CreateUserDto {
 
   @IsString()
   @MinLength(8)
-  @MaxLength(128)
+  @MaxLength(72)
   password!: string;
 
   @IsEnum(UserRole)
@@ -37,4 +37,15 @@ export class CreateUserDto {
   @Min(1)
   @Max(9)
   hierarchyLevel?: number;
+
+  /** Their direct senior: team leader, sales manager or GM. */
+  @IsOptional()
+  @IsString()
+  reportsToId?: string;
+
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(10000000)
+  discountCap?: number;
 }

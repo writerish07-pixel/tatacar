@@ -1,11 +1,7 @@
 import express from 'express';
-import { authenticateJWT } from '../../middleware/auth.js';
-import { apiLimiter, writeLimiter } from '../../middleware/rateLimiter.js';
+import { writeLimiter } from '../../middleware/rateLimiter.js';
 
 const pdfRoute = express.Router();
-
-pdfRoute.use(apiLimiter);
-pdfRoute.use(authenticateJWT);
 
 pdfRoute.post('/generate-pdf', writeLimiter, async (req, res) => {
   try {

@@ -1,8 +1,9 @@
 import TestDrive from '../../models/TestDrive.js';
+import ownRecords from '../../mixins/ownRecords.js';
 
 export const scheduleTestDrive = async (req, res) => {
   try {
-    const testDrive = new TestDrive({ ...req.body, createdBy: req.user.userId });
+    const testDrive = new TestDrive({ ...req.body, createdBy: req.user.userId, conductedBy: req.body.conductedBy || req.user.userId });
     await testDrive.save();
     res.status(201).json({ message: 'Test drive scheduled', data: testDrive });
   } catch (error) {
@@ -13,9 +14,8 @@ export const scheduleTestDrive = async (req, res) => {
 export const getTestDrives = async (req, res) => {
   try {
     const { page, limit, skip } = req.pagination;
-    const filter = {};
+    const filter = ownRecords(req.user, 'conductedBy', 'createdBy');
     if (req.query.status) filter.status = req.query.status;
-    if (req.user.role === 'sales') filter.conductedBy = req.user.userId;
     const testDrives = await TestDrive.find(filter)
       .populate('vehicleId', 'model variant colour')
       .populate('conductedBy', 'username')
@@ -31,10 +31,10 @@ export const getTestDrives = async (req, res) => {
 
 export const startTestDrive = async (req, res) => {
   try {
-    const testDrive = await TestDrive.findByIdAndUpdate(
-      req.params.id,
+    const testDrive = await TestDrive.findOneAndUpdate(
+      { _id: req.params.id, ...ownRecords(req.user, 'conductedBy', 'createdBy') },
       { status: 'in_progress', startedAt: new Date(), updatedAt: new Date() },
-      { new: true }
+      { returnDocument: 'after', runValidators: true }
     );
     if (!testDrive) return res.status(404).json({ message: 'Test drive not found' });
     res.json({ message: 'Test drive started', data: testDrive });
@@ -46,10 +46,10 @@ export const startTestDrive = async (req, res) => {
 export const completeTestDrive = async (req, res) => {
   try {
     const { feedback } = req.body;
-    const testDrive = await TestDrive.findByIdAndUpdate(
-      req.params.id,
+    const testDrive = await TestDrive.findOneAndUpdate(
+      { _id: req.params.id, ...ownRecords(req.user, 'conductedBy', 'createdBy') },
       { status: 'completed', completedAt: new Date(), feedback, updatedAt: new Date() },
-      { new: true }
+      { returnDocument: 'after', runValidators: true }
     );
     if (!testDrive) return res.status(404).json({ message: 'Test drive not found' });
     res.json({ message: 'Test drive completed', data: testDrive });

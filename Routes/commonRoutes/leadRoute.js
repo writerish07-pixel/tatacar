@@ -1,6 +1,5 @@
 import express from 'express';
-import { authenticateJWT } from '../../middleware/auth.js';
-import { apiLimiter, writeLimiter } from '../../middleware/rateLimiter.js';
+import { writeLimiter } from '../../middleware/rateLimiter.js';
 import paginationMiddleware from '../../middleware/pagination.js';
 import {
   createLead, getLeads, getLead,
@@ -8,9 +7,6 @@ import {
 } from '../../Controller/leadControllers/leadController.js';
 
 const leadRoute = express.Router();
-
-leadRoute.use(apiLimiter);
-leadRoute.use(authenticateJWT);
 
 leadRoute.get('/leads/follow-ups/today', getTodayFollowUps);
 leadRoute.get('/leads', paginationMiddleware, getLeads);

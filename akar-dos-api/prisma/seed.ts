@@ -1,9 +1,9 @@
 /**
  * AKAR DOS — database seed (Milestone 1 foundation).
  *
- * Creates: organization, branch, departments, the 11 seed staff users
- * (passwords bcrypt cost 12), the RBAC permission matrix, and config settings
- * including `rules_engine.mode = shadow` (docs/04 §13, docs/05 DEC-008).
+ * Creates: organization, branch, departments, the RBAC permission matrix and
+ * the owner's login, whose password comes from SEED_PASSWORD. With SEED_DEMO=1
+ * it also creates one login for every desk, to try the app out.
  *
  * Idempotent: re-running upserts by natural key (salesTeamId, branch code,
  * config key) so it is safe in dev and CI.
@@ -20,25 +20,30 @@ const prisma = new PrismaClient({ adapter });
 
 interface SeedUser {
   salesTeamId: string;
-  password: string;
   name: string;
   role: UserRole;
   vehicleType?: VehicleType;
   hierarchyLevel: number;
 }
 
-const SEED_USERS: SeedUser[] = [
-  { salesTeamId: 'GM_01', password: 'Gm@12345', name: 'General Manager', role: UserRole.GM, hierarchyLevel: 1 },
-  { salesTeamId: 'RECEPTION_01', password: 'Rec@12345', name: 'Reception Desk', role: UserRole.RECEPTION, hierarchyLevel: 4 },
-  { salesTeamId: 'EV_MANAGER_01', password: 'Ev@123456', name: 'EV Manager', role: UserRole.EV_MANAGER, vehicleType: VehicleType.EV, hierarchyLevel: 2 },
-  { salesTeamId: 'TL_01', password: 'Tl@12345', name: 'Team Leader', role: UserRole.TL, hierarchyLevel: 3 },
-  { salesTeamId: 'SALES_01', password: 'Sales@123', name: 'Sales Consultant', role: UserRole.SALES, hierarchyLevel: 5 },
-  { salesTeamId: 'CASHIER_MANAGER_01', password: 'Cash@123', name: 'Cashier Manager', role: UserRole.CASHIER_MANAGER, hierarchyLevel: 3 },
-  { salesTeamId: 'ACCOUNTS_MANAGER_01', password: 'Acct@123', name: 'Accounts Manager', role: UserRole.ACCOUNTS_MANAGER, hierarchyLevel: 3 },
-  { salesTeamId: 'FIN_MANAGER_01', password: 'Fin@1234', name: 'Finance Manager', role: UserRole.FINANCE_MANAGER, hierarchyLevel: 3 },
-  { salesTeamId: 'ACCESSORIES_MANAGER_01', password: 'Accs@123', name: 'Accessories Manager', role: UserRole.ACCESSORIES_MANAGER, hierarchyLevel: 3 },
-  { salesTeamId: 'PDI_MANAGER_01', password: 'Pdi@1234', name: 'PDI Manager', role: UserRole.PDI_MANAGER, hierarchyLevel: 3 },
-  { salesTeamId: 'TD_COORDINATOR_01', password: 'Td@12345', name: 'Test Drive Coordinator', role: UserRole.TD_COORDINATOR, hierarchyLevel: 4 },
+/** One login per desk with made-up names. Created only with SEED_DEMO=1. */
+const DEMO_USERS: SeedUser[] = [
+  { salesTeamId: 'PV_MANAGER_01', name: 'PV Manager', role: UserRole.PV_MANAGER, vehicleType: VehicleType.PV, hierarchyLevel: 2 },
+  { salesTeamId: 'SALES_02', name: 'Second Consultant', role: UserRole.SALES, hierarchyLevel: 5 },
+  { salesTeamId: 'INSURANCE_01', name: 'Insurance Desk', role: UserRole.INSURANCE_EXEC, hierarchyLevel: 4 },
+  { salesTeamId: 'RTO_01', name: 'Registration Desk', role: UserRole.RTO_EXEC, hierarchyLevel: 4 },
+  { salesTeamId: 'CRM_01', name: 'Customer Relations', role: UserRole.CRM_EXEC, hierarchyLevel: 4 },
+  { salesTeamId: 'GM_01', name: 'General Manager', role: UserRole.GM, hierarchyLevel: 1 },
+  { salesTeamId: 'RECEPTION_01', name: 'Reception Desk', role: UserRole.RECEPTION, hierarchyLevel: 4 },
+  { salesTeamId: 'EV_MANAGER_01', name: 'EV Manager', role: UserRole.EV_MANAGER, vehicleType: VehicleType.EV, hierarchyLevel: 2 },
+  { salesTeamId: 'TL_01', name: 'Team Leader', role: UserRole.TL, hierarchyLevel: 3 },
+  { salesTeamId: 'SALES_01', name: 'Sales Consultant', role: UserRole.SALES, hierarchyLevel: 5 },
+  { salesTeamId: 'CASHIER_MANAGER_01', name: 'Cashier Manager', role: UserRole.CASHIER_MANAGER, hierarchyLevel: 3 },
+  { salesTeamId: 'ACCOUNTS_MANAGER_01', name: 'Accounts Manager', role: UserRole.ACCOUNTS_MANAGER, hierarchyLevel: 3 },
+  { salesTeamId: 'FIN_MANAGER_01', name: 'Finance Manager', role: UserRole.FINANCE_MANAGER, hierarchyLevel: 3 },
+  { salesTeamId: 'ACCESSORIES_MANAGER_01', name: 'Accessories Manager', role: UserRole.ACCESSORIES_MANAGER, hierarchyLevel: 3 },
+  { salesTeamId: 'PDI_MANAGER_01', name: 'PDI Manager', role: UserRole.PDI_MANAGER, hierarchyLevel: 3 },
+  { salesTeamId: 'TD_COORDINATOR_01', name: 'Test Drive Coordinator', role: UserRole.TD_COORDINATOR, hierarchyLevel: 4 },
 ];
 
 // Resource-level RBAC matrix (docs/03 §6.2, docs/04 §3). Action-level
@@ -83,6 +88,7 @@ const PERMISSIONS: PermSpec[] = [
       OWNER: 'ALL', GM: 'ALL', EV_MANAGER: 'BRANCH', PV_MANAGER: 'BRANCH', TL: 'TEAM',
       SALES: 'OWN', RECEPTION: 'OWN', FINANCE_MANAGER: 'OWN', CASHIER_MANAGER: 'OWN',
       ACCOUNTS_MANAGER: 'OWN', ACCESSORIES_MANAGER: 'OWN', PDI_MANAGER: 'OWN', TD_COORDINATOR: 'OWN',
+      INSURANCE_EXEC: 'OWN', RTO_EXEC: 'OWN', CRM_EXEC: 'OWN',
     },
   },
   {
@@ -92,11 +98,24 @@ const PERMISSIONS: PermSpec[] = [
       OWNER: 'OWN', GM: 'OWN', EV_MANAGER: 'OWN', PV_MANAGER: 'OWN', TL: 'OWN',
       SALES: 'OWN', RECEPTION: 'OWN', FINANCE_MANAGER: 'OWN', CASHIER_MANAGER: 'OWN',
       ACCOUNTS_MANAGER: 'OWN', ACCESSORIES_MANAGER: 'OWN', PDI_MANAGER: 'OWN', TD_COORDINATOR: 'OWN',
+      INSURANCE_EXEC: 'OWN', RTO_EXEC: 'OWN', CRM_EXEC: 'OWN',
     },
   },
 ];
 
 async function main(): Promise<void> {
+  const password = process.env.SEED_PASSWORD ?? '';
+  if (password.length < 10) {
+    throw new Error('Set SEED_PASSWORD (at least 10 characters) for the first login');
+  }
+  const demo = process.env.SEED_DEMO === '1';
+  if (demo && process.env.NODE_ENV === 'production') {
+    throw new Error('SEED_DEMO is for trying the app out, not for the live system');
+  }
+  const users: SeedUser[] = [
+    { salesTeamId: 'OWNER_01', name: 'Owner', role: UserRole.OWNER, hierarchyLevel: 1 },
+    ...(demo ? DEMO_USERS : []),
+  ];
   console.log('Seeding AKAR DOS (Milestone 1 foundation)…');
 
   const org = await prisma.organization.upsert({
@@ -125,17 +144,12 @@ async function main(): Promise<void> {
     });
   }
 
-  for (const u of SEED_USERS) {
-    const passwordHash = await bcrypt.hash(u.password, BCRYPT_COST);
+  const passwordHash = await bcrypt.hash(password, BCRYPT_COST);
+  for (const u of users) {
     await prisma.user.upsert({
       where: { salesTeamId: u.salesTeamId },
-      update: {
-        name: u.name,
-        role: u.role,
-        branchId: branch.id,
-        vehicleType: u.vehicleType ?? VehicleType.ALL,
-        hierarchyLevel: u.hierarchyLevel,
-      },
+      // Never overwrite a person the dealer has since changed.
+      update: {},
       create: {
         salesTeamId: u.salesTeamId,
         passwordHash,
@@ -160,18 +174,15 @@ async function main(): Promise<void> {
     }
   }
 
-  await prisma.configSetting.upsert({
-    where: { key: 'rules_engine.mode' },
-    update: { value: { mode: 'shadow' } },
-    create: { key: 'rules_engine.mode', value: { mode: 'shadow' } },
-  });
-  await prisma.configSetting.upsert({
-    where: { key: 'sla.lead_first_contact_minutes' },
-    update: { value: { minutes: 30 } },
-    create: { key: 'sla.lead_first_contact_minutes', value: { minutes: 30 } },
-  });
+  if (demo) {
+    const demoId = async (salesTeamId: string) => (await prisma.user.findUniqueOrThrow({ where: { salesTeamId } })).id;
+    const leader = { id: await demoId('TL_01') };
+    await prisma.user.updateMany({ where: { salesTeamId: { in: ['PV_MANAGER_01', 'EV_MANAGER_01'] } }, data: { managerId: await demoId('GM_01') } });
+    await prisma.user.updateMany({ where: { salesTeamId: 'TL_01' }, data: { managerId: await demoId('PV_MANAGER_01') } });
+    await prisma.user.updateMany({ where: { salesTeamId: { in: ['SALES_01', 'SALES_02'] } }, data: { teamLeaderId: leader.id } });
+  }
 
-  console.log(`Seed complete: 1 org, 1 branch, ${departmentCodes.length} departments, ${SEED_USERS.length} users, ${permCount} permissions, 2 config keys.`);
+  console.log(`Seed complete: 1 org, 1 branch, ${departmentCodes.length} departments, ${users.length} users, ${permCount} permissions.`);
 }
 
 main()
