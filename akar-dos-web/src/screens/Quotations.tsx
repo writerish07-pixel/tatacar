@@ -1,26 +1,31 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useState } from 'react';
 import { post } from '../api';
-import { cascade, Dropdowns, modelLevels, variantLevel, yearLevel, type Chosen, type Level } from '../cascade';
-import { coloursOf, eq, useCatalog, type Price } from '../catalog';
-import { Choice, day, Empty, Field, go, inr, isoDay, Loader, Page, Pager, Problem, SheetButton, Tag, text, useAction, useLoad, useUser, whatsapp } from '../ui';
+import { coloursOf, NO_COLOUR, useCatalog, type Group } from '../catalog';
+import { Choice, day, Empty, Field, go, inr, isoDay, Loader, Page, Pager, Problem, SheetButton, Tabs, Tag, text, useAction, useLoad, useUser, whatsapp, carName } from '../ui';
+import { CustomerDetails, type Person } from './Customer';
+import { ProformaPaper, QuotationPaper } from './Papers';
 
+export interface QuoteLine { label: string; amount: number; group?: Group }
+/** Quotations saved before sss, groups and insuranceBy existed do not have them. */
 export interface Breakdown {
-  exShowroom: number; discounts: Array<{ label: string; amount: number }>; additionalDiscount: number; billingPrice: number; tcs: number;
-  charges: Array<{ label: string; amount: number }>; carTotal: number; accessories: Array<{ name: string; price: number }>; accessoryTotal: number; total: number;
+  exShowroom: number; discounts: QuoteLine[]; additionalDiscount: number; sss?: number; billingPrice: number; tcs: number; insuranceBy?: 'DEALER' | 'CUSTOMER' | null;
+  charges: QuoteLine[]; carTotal: number; accessories: Array<{ name: string; price: number }>; accessoryTotal: number; total: number;
 }
 
 export function BillTable({ b }: { b: Breakdown }) {
   const row = (label: string, amount: number, minus = false) => <tr key={label}><td>{label}</td><td>{minus ? '− ' : ''}{inr(amount)}</td></tr>;
-  const saved = b.discounts.reduce((s, d) => s + d.amount, 0) + b.additionalDiscount;
+  const saved = b.exShowroom - b.billingPrice;
   return (
     <table className="bill">
       <tbody>
         {row('Ex-showroom price', b.exShowroom)}
         {b.discounts.map((d) => row(d.label, d.amount, true))}
         {b.additionalDiscount ? row('Additional discount', b.additionalDiscount, true) : null}
+        {b.sss ? row('SSS', b.sss, true) : null}
         {saved ? <tr className="sub"><td>Price after discount</td><td>{inr(b.billingPrice)}</td></tr> : null}
         {b.charges.map((c) => row(c.label, c.amount))}
         {b.tcs ? row('TCS (tax collected at source)', b.tcs) : null}
+        {b.insuranceBy === 'CUSTOMER' ? <tr><td>Insurance</td><td>Customer's own</td></tr> : null}
         {b.accessories.map((a) => row(a.name, a.price))}
         <tr className="total"><td>On-road total</td><td>{inr(b.total)}</td></tr>
       </tbody>
@@ -39,92 +44,6 @@ export function AccessoryPicker({ items, value, onChange }: { items: Array<{ id:
   );
 }
 
-type Option = Price & { colour: string; free: number };
-const CAR: Array<Level<Option>> = [
-  ...modelLevels<Option>(), variantLevel<Option>(), yearLevel<Option>(),
-  { key: 'colour', label: 'Colour', of: (r) => (r.colour ? [r.colour.toLowerCase(), `${r.colour} (${r.free ? `${r.free} free` : 'waiting list'})`] : null) },
-];
-
-export function QuoteBuilder({ leadId }: { leadId: string }) {
-  const lead = useLoad<{ name: string; model: string; fuel: string }>(`/leads/${leadId}`);
-  const cat = useCatalog();
-  const [chosen, setChosen] = useState<Chosen | null>(null);
-  const [codes, setCodes] = useState<string[]>([]);
-  const [extra, setExtra] = useState('');
-  const [accs, setAccs] = useState<string[]>([]);
-  const [preview, setPreview] = useState<{ key: string; bill: Breakdown | null; error: string }>({ key: '', bill: null, error: '' });
-  const save = useAction();
-
-  // One row for every car and colour the dealer sells; the dropdowns narrow it down.
-  const rows = useMemo<Option[]>(() => (cat.data?.prices ?? []).flatMap((p) => {
-    const colours = coloursOf(cat.data!, p);
-    return colours.length ? colours.map((c) => ({ ...p, ...c })) : [{ ...p, colour: '', free: 0 }];
-  }), [cat.data]);
-  const car: Chosen = chosen ?? { model: lead.data?.model.toLowerCase() ?? '', fuel: lead.data?.fuel.toLowerCase() ?? '' };
-  const picked = cascade(rows, CAR, car);
-  const item = picked.value.year ? picked.rows[0] : undefined;
-  const priceId = item?.id ?? '';
-  const colour = item && picked.value.colour ? item.colour : '';
-
-  const body = useMemo(() => ({ priceListId: priceId, colour, chosenCodes: codes, additionalDiscount: Number(extra || 0), accessoryIds: accs }), [priceId, colour, codes, extra, accs]);
-  const key = priceId ? JSON.stringify({ ...body, colour: 'any' }) : '';
-  useEffect(() => {
-    if (!key) return;
-    let stale = false;
-    const t = window.setTimeout(() => {
-      post<Breakdown>('/quotations/preview', JSON.parse(key)).then(
-        (bill) => { if (!stale) setPreview({ key, bill, error: '' }); },
-        (e: Error) => { if (!stale) setPreview({ key, bill: null, error: e.message }); },
-      );
-    }, 200);
-    return () => { stale = true; window.clearTimeout(t); };
-  }, [key]);
-
-  if (!lead.data || !cat.data) return <Page title="Quotation" back={`#/leads/${leadId}`}><Loader error={lead.error || cat.error} onRetry={() => { lead.reload(); cat.reload(); }} /></Page>;
-  const { prices, accessories } = cat.data;
-  const back = `#/leads/${leadId}`;
-  if (prices.length === 0) return <Page title="Quotation" back={back}><Empty>There is no price list yet. The GM must upload it in Upload lists.</Empty></Page>;
-
-  const optional = item?.lines.filter((l) => l.optional || l.kind === 'DISCOUNT') ?? [];
-  const toggle = (code: string, on: boolean) => setCodes(on ? [...codes, code] : codes.filter((c) => c !== code));
-  const bill = preview.key === key ? preview.bill : null;
-
-  return (
-    <Page title={`Quotation for ${lead.data.name}`} back={back}>
-      <div className="cols">
-        <section className="card">
-          <Dropdowns rows={rows} levels={CAR} chosen={car} onChange={(c) => { if (['model', 'fuel', 'variant', 'year'].some((k) => k in c && c[k] !== picked.value[k])) { setCodes([]); setAccs([]); } setChosen(c); }} />
-          {item ? (
-            <>
-              <p className="muted">Ex-showroom price <b>{inr(item.exShowroom)}</b></p>
-              {!item.colour ? <p className="notice">No colours are listed for this variant. The GM adds them in the Colours column of the price list.</p> : null}
-              {(['DISCOUNT', 'CHARGE'] as const).map((kind) => {
-                const lines = optional.filter((l) => l.kind === kind);
-                return lines.length ? (
-                  <fieldset className="field" key={kind}><legend>{kind === 'DISCOUNT' ? 'Scheme discounts' : 'Optional extras'}</legend>
-                    <div className="checks">{lines.map((l) => <label className="check" key={l.code}><input type="checkbox" checked={codes.includes(l.code)} onChange={(e) => toggle(l.code, e.target.checked)} /><span>{l.label}</span><small>{inr(l.amount)}</small></label>)}</div>
-                  </fieldset>
-                ) : null;
-              })}
-              <Field label="Extra discount" hint="Above your limit, it goes for approval when the customer books"><input inputMode="decimal" value={extra} onChange={(e) => setExtra(e.target.value.replace(/[^\d.]/g, ''))} /></Field>
-              <fieldset className="field"><legend>Accessories</legend>
-                <AccessoryPicker value={accs} onChange={setAccs} items={accessories.filter((a) => a.model === 'ALL' || eq(a.model, item.model))} />
-              </fieldset>
-            </>
-          ) : null}
-        </section>
-        <section className="card sticky">
-          <h2>Price</h2>
-          {bill ? <BillTable b={bill} /> : <p className="muted">{priceId ? preview.error || 'Calculating…' : 'Choose a variant to see the price.'}</p>}
-          <Problem text={save.error} />
-          <button className="btn main wide" disabled={!bill || !colour || save.busy} onClick={() => void save.run(async () => { const q = await post<{ id: string }>(`/leads/${leadId}/quotations`, body); go(`#/quotations/${q.id}`); })}>{save.busy ? 'Saving…' : 'Save quotation'}</button>
-          {bill && !colour && item?.colour ? <p className="muted">Choose a colour to save.</p> : null}
-        </section>
-      </div>
-    </Page>
-  );
-}
-
 interface QuoteRow { id: string; number: number; version: number; model: string; fuel: string; variant: string; colour: string; total: string; status: string; validUntil: string; createdAt: string; lead: { id: string; name: string; mobile: string; stage: string; assignedTo: { name: string } } }
 /** Type the customer's mobile, open the quotation, book. */
 export function Quotations() {
@@ -132,9 +51,9 @@ export function Quotations() {
   const [page, setPage] = useState(1);
   const { data, meta, error, reload } = useLoad<QuoteRow[]>(`/quotations?page=${page}&q=${encodeURIComponent(q)}`);
   return (
-    <Page title="Quotations">
+    <Page title="Quotations" action={<a className="btn main" href="#/leads/new/quote">New quotation</a>}>
       <input className="search" type="search" inputMode="tel" placeholder="Customer mobile or name" aria-label="Search quotations by mobile or name" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
-      {!data ? <Loader error={error} onRetry={reload} /> : data.length === 0 ? <Empty>{q ? 'No saved quotation for this customer.' : 'No saved quotations. Make one from the customer\'s enquiry.'}</Empty> : (
+      {!data ? <Loader error={error} onRetry={reload} /> : data.length === 0 ? <Empty>{q ? 'No saved quotation for this customer.' : 'No saved quotations. Press New quotation to make the first one.'}</Empty> : (
         <div className="rows">
           {data.map((x) => (
             <a className="row" key={x.id} href={`#/quotations/${x.id}`}>
@@ -149,28 +68,25 @@ export function Quotations() {
   );
 }
 
-export interface Company { companyName: string; companyAddress: string; companyPhone: string; companyGstin: string; bankDetails: string; quotationTerms: string; cancellationCharge: number }
-export function Letterhead({ s, title, right }: { s: Company; title: string; right: string[] }) {
-  return (
-    <header className="letterhead">
-      <div><strong>{s.companyName}</strong>{[s.companyAddress, s.companyPhone, s.companyGstin && `GSTIN ${s.companyGstin}`].filter(Boolean).map((l) => <span key={l}>{l}</span>)}</div>
-      <div><b>{title}</b>{right.map((r) => <span key={r}>{r}</span>)}</div>
-    </header>
-  );
+export interface Company {
+  companyName: string; companyAddress: string; companyPhone: string; companyEmail: string; companyGstin: string; companyPan: string; companyState: string; companyBranches: string; bankDetails: string;
+  quotationTerms: string; proformaTerms: string; bookingTerms: string; cancellationCharge: number; gstPercent: number; gstEvPercent: number; gstHighPercent: number; gstHighModels: string;
 }
-
-interface Quotation {
+export interface Finance { by: 'SHOWROOM' | 'OWN_BANK'; bank: string; amount?: number; months?: number; rate?: number }
+export interface Quotation {
   id: string; number: number; version: number; model: string; fuel: string; variant: string; colour: string; modelYear: number; breakdown: Breakdown; additionalDiscount: string; status: string; validUntil: string;
+  choices: { chosenCodes: string[]; additionalDiscount: number; sss?: number; accessoryIds: string[] } | null; finance: Finance | null;
   createdAt: string; createdById: string; createdByName: string; decidedByName: string | null; decisionNote: string | null; settings: Company;
-  bookings: Array<{ id: string; number: number; steps: Array<{ status: string }> }>;
-  lead: { id: string; name: string; mobile: string; stage: string; address: string | null; assignedTo: { name: string } };
+  bookings: Array<{ id: string; number: number; steps: Array<{ status: string }>; unit: { vin: string; engineNo: string | null } | null }>;
+  lead: Person & { mobile: string; stage: string; assignedTo: { name: string } };
 }
 
 export function QuotationPage({ id }: { id: string }) {
   const user = useUser();
   const { data: q, error, reload } = useLoad<Quotation>(`/quotations/${id}`);
   const act = useAction();
-  const [mode, setMode] = useState('OWN_FUNDS');
+  const [mode, setMode] = useState('');
+  const [paper, setPaper] = useState('quotation');
   if (!q) return <Page title="Quotation"><Loader error={error} onRetry={reload} /></Page>;
   const pending = q.status === 'PENDING_APPROVAL';
   const boss = ['OWNER', 'GM'].includes(user.role);
@@ -180,10 +96,14 @@ export function QuotationPage({ id }: { id: string }) {
   const usable = q.status === 'APPROVED' || pending;
   const seller = ['OWNER', 'GM', 'EV_MANAGER', 'PV_MANAGER', 'TL', 'SALES'].includes(user.role);
   const b = q.breakdown;
+  const pay = mode || (q.finance ? 'LOAN' : 'OWN_FUNDS');
+  const undecided = q.colour === NO_COLOUR;
+  const line = (label: string, amount: number) => (amount ? `${label}: ${inr(amount)}` : '');
   const message = [
-    `Hello ${q.lead.name},`, `Your quotation from ${q.settings.companyName}:`, `${q.model} ${q.variant} ${q.fuel}, ${q.colour}`, `Ex-showroom: ${inr(b.exShowroom)}`,
-    b.billingPrice < b.exShowroom ? `Your discount: ${inr(b.exShowroom - b.billingPrice)}` : '', `On-road total: ${inr(b.total)}`, `Valid until ${day(q.validUntil)}.`, pending ? 'The discount is subject to final approval at booking.' : '', user.name,
-  ].filter(Boolean).join('\n');
+    `Hello ${q.lead.name},`, `Your quotation ${q.number} from ${q.settings.companyName}:`, `*${carName(q)}*`, `${q.fuel}, ${q.modelYear}${undecided ? '' : `, ${q.colour}`}`, '',
+    line('Ex-showroom', b.exShowroom), b.billingPrice < b.exShowroom ? `Your discount: − ${inr(b.exShowroom - b.billingPrice)}` : '', ...b.charges.map((c) => line(c.label, c.amount)), line('TCS', b.tcs), line('Accessories', b.accessoryTotal),
+    `*On-road price: ${inr(b.total)}*`, '', `Valid until ${day(q.validUntil)}.`, pending ? 'The discount is subject to final approval at booking.' : '', `${user.name}, ${q.settings.companyPhone}`.replace(/, $/, ''),
+  ].filter((x, i, a) => x || (i > 0 && a[i - 1])).join('\n');
   return (
     <Page title={`Quotation ${q.number}`} back={`#/leads/${q.lead.id}`} action={<Tag value={q.status} />}>
       {canDecide ? (
@@ -195,31 +115,46 @@ export function QuotationPage({ id }: { id: string }) {
             <SheetButton label="Refuse" save="Refuse" saveTone="danger" submit={(f) => post(`/quotations/${id}/decision`, { approve: false, note: text(f, 'note') }).then(reload)}><Field label="Reason"><input name="note" required /></Field></SheetButton>
           </div>
         </section>
-      ) : pending ? <p className="notice">{sent ? 'Waiting for approval of' : 'Above your limit:'} {inr(q.additionalDiscount)} extra discount{sent ? '.' : '. It goes for approval once the customer books and the papers are in.'}</p> : null}
+      ) : pending ? <p className="notice">{sent ? 'Waiting for approval of' : 'Needs approval:'} {inr(q.additionalDiscount)} extra discount{sent ? '.' : '. It goes for approval once the customer books and the papers are in.'}</p> : null}
       {q.decisionNote ? <p className="notice">{q.decidedByName}: {q.decisionNote}</p> : null}
       {usable ? (
         <div className="actions noprint">
           <a className="btn" target="_blank" rel="noreferrer" href={whatsapp(q.lead.mobile, message)}>Send on WhatsApp</a>
-          <button className="btn" onClick={() => window.print()}>Print or save PDF</button>
+          <button className="btn" disabled={paper === 'proforma' && pending} onClick={() => window.print()}>Print or save PDF</button>
+          {seller ? <CustomerDetails lead={q.lead} onSaved={reload} /> : null}
+          {seller && !booking && !['BOOKED', 'LOST', 'DELIVERED'].includes(q.lead.stage) ? <a className="btn" href={`#/leads/${q.lead.id}/quote/${id}`}>Change quotation</a> : null}
           {booking ? <a className="btn main" href={`#/bookings/${booking.id}`}>Open booking {booking.number}</a> : null}
           {seller && !booking && !['LOST', 'DELIVERED'].includes(q.lead.stage) ? (
-            <SheetButton label="Book now" tone="main" title={`Book for ${q.lead.name}`} save="Book and add papers" submit={async (f) => { const r = await post<{ id: string }>('/bookings', { quotationId: id, purchaseMode: mode, promisedDate: text(f, 'date') || undefined }); go(`#/bookings/${r.id}`); }}>
-              <Choice label="How will they pay?" value={mode} onChange={setMode} options={[{ value: 'OWN_FUNDS', label: 'Own money' }, { value: 'LOAN', label: 'Bank loan' }]} />
+            <SheetButton label="Book now" tone="main" title={`Book for ${q.lead.name}`} save="Book and add papers" submit={async (f) => { const r = await post<{ id: string }>('/bookings', { quotationId: id, purchaseMode: pay, promisedDate: text(f, 'date') || undefined, colour: text(f, 'colour') || undefined, deliveryPlace: text(f, 'place') || undefined, instructions: text(f, 'instructions') || undefined }); go(`#/bookings/${r.id}`); }}>
+              {undecided ? <BookColour q={q} /> : null}
+              <Choice label="How will they pay?" value={pay} onChange={setMode} options={[{ value: 'OWN_FUNDS', label: 'Own money' }, { value: 'LOAN', label: 'Bank loan' }]} />
               <Field label="Delivery date promised" hint="Leave empty if not promised"><input type="date" name="date" min={isoDay()} /></Field>
+              <PlaceField />
+              <Field label="Special instructions"><input name="instructions" maxLength={500} /></Field>
               <p className="muted">Next: add the customer's papers{pending ? ', get the discount approved' : ''}, then upload the payment proof. The car is held once Accounts confirms the money.</p>
             </SheetButton>
           ) : null}
         </div>
       ) : null}
-      <article className="paper">
-        <Letterhead s={q.settings} title="Quotation" right={[`No. ${q.number}, version ${q.version}`, day(q.createdAt), `Valid until ${day(q.validUntil)}`]} />
-        <div className="two"><div><small>For</small><b>{q.lead.name}</b><span>{q.lead.mobile}</span><span>{q.lead.address}</span></div><div><small>Car</small><b>{q.model} {q.variant}</b><span>{q.fuel}, {q.colour}, {q.modelYear}</span></div></div>
-        <BillTable b={b} />
-        {q.settings.bankDetails ? <p className="pre"><b>Pay to</b> {q.settings.bankDetails}</p> : null}
-        <p className="pre fine">{q.settings.quotationTerms}</p>
-        {pending ? <p className="fine">The additional discount is subject to final approval at booking.</p> : null}
-        <p className="fine">Prepared by {q.createdByName}</p>
-      </article>
+      <div className="noprint"><Tabs value={paper} onChange={setPaper} tabs={[['quotation', 'Quotation'], ['proforma', 'Proforma invoice']]} /></div>
+      {paper === 'quotation' ? <QuotationPaper q={q} /> : pending ? <Empty>The proforma invoice opens once the extra discount is approved, because a bank relies on its price.</Empty> : <ProformaPaper q={q} />}
     </Page>
   );
+}
+
+function BookColour({ q }: { q: Quotation }) {
+  const { data, error, reload } = useCatalog();
+  if (!data) return <Loader error={error} onRetry={reload} />;
+  const colours = coloursOf(data, q);
+  return (
+    <Field label="Colour" hint={colours.length ? undefined : 'No colours are listed for this variant. Write the exact name.'}>
+      {colours.length ? <select name="colour" required defaultValue=""><option value="" disabled>Choose</option>{colours.map((c) => <option key={c.colour} value={c.colour}>{c.colour} ({c.free ? `${c.free} free` : 'waiting list'})</option>)}</select> : <input name="colour" required minLength={2} maxLength={80} />}
+    </Field>
+  );
+}
+
+function PlaceField() {
+  const { data } = useCatalog();
+  if (!data?.showrooms.length) return <Field label="Delivery place"><input name="place" maxLength={120} /></Field>;
+  return <Field label="Delivery place"><select name="place" defaultValue={data.showrooms[0].slice(0, 120)}>{data.showrooms.map((x) => <option key={x} value={x.slice(0, 120)}>{x}</option>)}</select></Field>;
 }

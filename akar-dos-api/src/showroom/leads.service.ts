@@ -1,17 +1,18 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { type Lead, Prisma, type VehicleType } from '@prisma/client';
+import { type Lead, Prisma, type PriceListItem, type VehicleType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { PaginatedResult } from '../common/dto/pagination';
 import type { AuthenticatedUser } from '../common/types';
-import { documentKindsFor, isBoss, leadScope } from './access';
+import { detailsFor, documentKindsFor, isBoss, leadScope } from './access';
 import { DOCUMENT_FIELDS } from './documents.service';
 import type {
-  CreateLeadDto, CreateQuotationDto, DriveInDto, DriveOutDto, FollowUpDto, ListDto, LostDto, RequestDriveDto, ReadyDriveDto, ScheduleDriveDto,
+  CreateLeadDto, CreateQuotationDto, LeadDetailsDto, DriveInDto, DriveOutDto, FollowUpDto, ListDto, LostDto, RequestDriveDto, ReadyDriveDto, ScheduleDriveDto,
 } from './dto';
 import { calculateQuote, type PriceLine, PricingError } from './pricing.engine';
 import { lineOf } from '../common/reporting';
-import { colourOf } from './colours';
-import { bosses } from './seniors';
+import { colourOf, NO_COLOUR } from './colours';
+import { carName, COD, coatingLines, TRC } from './pricing.columns';
+import { bosses, type CarLimits, limitOf } from './seniors';
 import { SettingsService } from './settings.service';
 import { type Work, WorkService } from './work.service';
 
@@ -64,16 +65,34 @@ export class LeadsService {
         assignedTo: { select: { id: true, name: true, teamLeaderId: true } },
         activities: { orderBy: { createdAt: 'desc' }, take: 100 },
         testDrives: { orderBy: { createdAt: 'desc' }, include: { unit: { select: { vin: true, variant: true } } } },
-        quotations: { orderBy: { version: 'desc' } },
+        quotations: { orderBy: { version: 'desc' }, omit: { limits: true } },
         bookings: { orderBy: { createdAt: 'desc' }, select: { id: true, number: true, status: true } },
         documents: { where: documentKindsFor(user.role) === 'ALL' ? {} : { id: '' }, orderBy: { createdAt: 'asc' }, select: DOCUMENT_FIELDS },
       },
     });
     if (!lead) throw new NotFoundException('Enquiry not found');
-    const { claimedAt, claimNote, claimClosedAt, lastCheckedAt, ...rest } = lead;
+    const { claimedAt, claimNote, claimClosedAt, lastCheckedAt, ...rest } = { ...lead, details: detailsFor(user, lead.details) };
     // The sales side must not see that the customer has been asked about a booking.
     if (!isBoss(user) && user.role !== 'CRM_EXEC' && user.role !== 'ACCOUNTS_MANAGER') return { ...rest, activities: rest.activities.filter((a) => a.type !== 'CUSTOMER_CHECK') };
     return { ...rest, claimedAt, claimNote, claimClosedAt, lastCheckedAt };
+  }
+
+  /** The part of the enquiry that the printed papers need. */
+  async setDetails(user: AuthenticatedUser, id: string, dto: LeadDetailsDto) {
+    return this.work.run(user, async (w) => {
+      const lead = await this.forWork(w, user, id, true);
+      const { name, altMobile, email, address, oldCar, ...rest } = dto;
+      const own = Object.fromEntries(Object.entries({ name, altMobile, email, address, oldCar }).filter(([, v]) => v !== undefined).map(([k, v]) => [k, v?.trim() || null]));
+      const details = { ...(lead.details as Record<string, string>) };
+      for (const [k, v] of Object.entries(rest)) {
+        if (v === undefined) continue;
+        if (v.trim()) details[k] = v.trim();
+        else delete details[k];
+      }
+      await w.tx.lead.update({ where: { id }, data: { ...own, details } });
+      await w.record('lead.details', 'lead', id, { fields: Object.keys(dto) });
+      return { id };
+    });
   }
 
   async create(user: AuthenticatedUser, dto: CreateLeadDto) {
@@ -334,7 +353,7 @@ export class LeadsService {
       await this.askPlan(w, id, d.lead, at);
       await w.leadLog(d.leadId, 'TEST_DRIVE', 'Scheduled');
       await w.record('test_drive.scheduled', 'test_drive', id, { unitId: unit.id, at: at.toISOString() });
-      await w.notify([d.lead.assignedToId], 'INFO', `Test drive fixed for ${d.lead.name}`, `${unit.model} ${unit.variant}`, 'lead', d.leadId);
+      await w.notify([d.lead.assignedToId], 'INFO', `Test drive fixed for ${d.lead.name}`, `${carName(unit)}`, 'lead', d.leadId);
       return { id };
     });
   }
@@ -354,7 +373,7 @@ export class LeadsService {
       await w.tx.testDrive.update({ where: { id }, data: { status: 'READY', unitId: unit.id } });
       await w.finish('PREPARE_DRIVE', id);
       await w.assign([d.lead.assignedToId], {
-        type: 'GIVE_DRIVE', title: `Car ready: take ${d.lead.name} for the test drive`, description: `${unit.model} ${unit.variant}, ${unit.colour}`, entityType: 'test_drive', entityId: id, priority: 'HIGH',
+        type: 'GIVE_DRIVE', title: `Car ready: take ${d.lead.name} for the test drive`, description: `${carName(unit)}, ${unit.colour}`, entityType: 'test_drive', entityId: id, priority: 'HIGH',
       });
       await w.leadLog(d.leadId, 'TEST_DRIVE', 'Car ready');
       await w.record('test_drive.ready', 'test_drive', id, { unitId: unit.id });
@@ -429,30 +448,34 @@ export class LeadsService {
     try {
       const breakdown = calculateQuote({
         exShowroom: Number(item.exShowroom),
-        lines: item.lines as unknown as PriceLine[],
+        lines: [...(item.lines as unknown as PriceLine[]).filter((l) => l.code !== TRC || settings.chargeTrc), ...coatingLines(settings.coatings)],
         chosenCodes: dto.chosenCodes,
         additionalDiscount: dto.additionalDiscount,
+        sss: dto.sss ?? 0,
         accessories: accessories.map((a) => ({ name: a.name, price: Number(a.price) })),
         tcs: { enabled: settings.tcsEnabled, threshold: settings.tcsThreshold, ratePercent: settings.tcsRatePercent },
       });
-      return { item, breakdown, settings };
+      const extra = Math.round((breakdown.additionalDiscount + breakdown.sss) * 100) / 100;
+      return { item, breakdown, settings, extra, limits: carLimits(item, dto.chosenCodes) };
     } catch (err) {
       if (err instanceof PricingError) throw new BadRequestException(err.message);
       throw err;
     }
   }
 
-  async preview(dto: CreateQuotationDto) {
-    return (await this.price(this.prisma, dto)).breakdown;
+  async preview(user: AuthenticatedUser, dto: CreateQuotationDto) {
+    const { breakdown, extra, limits } = await this.price(this.prisma, dto);
+    const me = await this.prisma.user.findUniqueOrThrow({ where: { id: user.id } });
+    return { ...breakdown, needsApproval: extra > 0 && extra > limitOf(me, limits) };
   }
 
   async quote(user: AuthenticatedUser, leadId: string, dto: CreateQuotationDto) {
     return this.work.run(user, async (w) => {
       const lead = await this.forWork(w, user, leadId);
-      const { item, breakdown, settings } = await this.price(w.tx, dto);
+      const { item, breakdown, settings, extra, limits } = await this.price(w.tx, dto);
       const me = await w.tx.user.findUniqueOrThrow({ where: { id: user.id } });
-      const extra = breakdown.additionalDiscount;
-      const allowed = extra === 0 || isBoss(user) || extra <= Number(me.discountCap ?? 0);
+      const allowed = extra === 0 || extra <= limitOf(me, limits);
+      const { finance, ...choices } = dto;
 
       const old = await w.tx.quotation.findMany({ where: { leadId, status: { in: ['PENDING_APPROVAL', 'APPROVED'] } }, select: { id: true } });
       for (const o of old) await w.finish('APPROVE_QUOTE', o.id, 'CANCELLED');
@@ -461,9 +484,12 @@ export class LeadsService {
       const version = (await w.tx.quotation.count({ where: { leadId } })) + 1;
       const q = await w.tx.quotation.create({
         data: {
-          leadId, version, model: item.model, fuel: item.fuel, variant: item.variant, modelYear: item.modelYear, colour: await colourOf(w.tx, item, dto.colour),
+          leadId, version, model: item.model, fuel: item.fuel, variant: item.variant, modelYear: item.modelYear, colour: dto.colour === NO_COLOUR ? NO_COLOUR : await colourOf(w.tx, item, dto.colour),
           exShowroom: breakdown.exShowroom,
           breakdown: breakdown as unknown as Prisma.InputJsonValue,
+          choices: choices as unknown as Prisma.InputJsonValue,
+          finance: finance ? (finance as unknown as Prisma.InputJsonValue) : undefined,
+          limits: limits as unknown as Prisma.InputJsonValue,
           additionalDiscount: extra,
           accessoryTotal: breakdown.accessoryTotal,
           total: breakdown.total,
@@ -476,7 +502,7 @@ export class LeadsService {
       // Another model may have been chosen after the drive; the enquiry follows it.
       await w.tx.lead.update({
         where: { id: leadId },
-        data: { stage: 'QUOTED', model: item.model, fuel: item.fuel, variant: item.variant, colour: q.colour, vehicleType: item.vehicleType, firstContactAt: lead.firstContactAt ?? new Date() },
+        data: { stage: 'QUOTED', model: item.model, fuel: item.fuel, variant: item.variant, colour: q.colour === NO_COLOUR ? null : q.colour, vehicleType: item.vehicleType, firstContactAt: lead.firstContactAt ?? new Date(), ...(finance ? { purchaseMode: 'LOAN' as const } : {}) },
       });
       await w.finish(['MAKE_QUOTATION', 'FIRST_CONTACT'], leadId);
       await w.leadLog(leadId, 'QUOTATION', `Version ${version}, ₹${breakdown.total.toLocaleString('en-IN')}${allowed ? '' : ', discount needs approval when booked'}`);
@@ -512,11 +538,23 @@ export class LeadsService {
   async getQuotation(user: AuthenticatedUser, id: string) {
     const q = await this.prisma.quotation.findFirst({
       where: { id, lead: leadScope(user) },
-      include: { bookings: { where: { status: { not: 'CANCELLED' } }, select: { id: true, number: true, steps: { where: { code: 'APPROVAL' }, select: { status: true } } } }, lead: { select: { id: true, name: true, mobile: true, stage: true, email: true, address: true, assignedTo: { select: { name: true } } } } },
+      omit: { limits: true },
+      include: { bookings: { where: { status: { not: 'CANCELLED' } }, select: { id: true, number: true, unit: { select: { vin: true, engineNo: true } }, steps: { where: { code: 'APPROVAL' }, select: { status: true } } } }, lead: { select: { id: true, name: true, mobile: true, stage: true, email: true, address: true, details: true, assignedTo: { select: { name: true } } } } },
     });
     if (!q) throw new NotFoundException('Quotation not found');
     return { ...q, settings: await this.settings.get() };
   }
+}
+
+/**
+ * The scrap certificate on a Safari or Harrier, and the corporate offer on an
+ * EV, come out of the same money as the extra discount, so they lower the limit.
+ */
+function carLimits(item: PriceListItem, codes: string[]): CarLimits {
+  const lines = (item.lines as unknown as PriceLine[]).filter((l) => codes.includes(l.code));
+  const used = lines.filter((l) => (l.code === COD && /^(safari|harrier)/i.test(item.model)) || (l.group === 'CORPORATE' && item.vehicleType === 'EV')).reduce((s, l) => s + l.amount, 0);
+  const left = (cap: Prisma.Decimal | null) => (cap === null ? null : Math.max(0, Number(cap) - used));
+  return { sales: left(item.salesCap), leader: left(item.leaderCap), manager: left(item.managerCap) };
 }
 
 /** Whoever has waited longest since their last customer. */

@@ -4,6 +4,7 @@ import { cascade, Dropdowns, modelLevels, StaffPicker, type Chosen } from '../ca
 import { useCatalog, type Catalog } from '../catalog';
 import { Documents, type Doc } from '../files';
 import { ActionForm, Choice, day, Empty, Field, go, inr, isoDay, Loader, localInput, Page, Pager, SheetButton, Tabs, Tag, text, useAction, useLoad, useUser, whatsapp, when, words, Problem } from '../ui';
+import { CustomerDetails } from './Customer';
 
 const SOURCES = ['Walk-in', 'Phone', 'Reference', 'Website', 'Social media', 'Event', 'Company lead', 'Exchange mela'];
 const SELLERS = ['OWNER', 'GM', 'EV_MANAGER', 'PV_MANAGER', 'TL', 'SALES'];
@@ -35,7 +36,7 @@ export function Leads({ start = 'open' }: { start?: string }) {
 }
 
 /** Three things at the desk: name, mobile, model. Then who takes the customer. */
-export function NewLead() {
+export function NewLead({ toQuote = false }: { toQuote?: boolean }) {
   const user = useUser();
   const { data, error, reload } = useCatalog();
   const [mobile, setMobile] = useState('');
@@ -61,21 +62,23 @@ export function NewLead() {
   const before = known.data?.find((l) => l.mobile === mobile);
   const people = data.staff.filter((s) => !picked || s.vehicleType === 'ALL' || (s.vehicleType === 'EV') === (picked.vehicleType === 'EV'));
   return (
-    <Page title="New enquiry" back="#/leads">
+    <Page title={toQuote ? 'New quotation: the customer' : 'New enquiry'} back={toQuote ? '#/quotations' : '#/leads'}>
       <div className="card">
-        <ActionForm label="Save and tell the salesperson" submit={async (f) => {
+        <ActionForm label={toQuote ? 'Next: make the quotation' : 'Save and tell the salesperson'} submit={async (f) => {
           if (!picked) throw new ApiError('Choose the model', 400);
-          setSaved(await post('/leads', {
+          const made = await post<{ id: string; number: number; assignedTo: string }>('/leads', {
             name: text(f, 'name'), mobile, source, model: picked.model, fuel: picked.fuel, consent: f.get('consent') === 'on',
             address: text(f, 'address') || undefined, oldCar: text(f, 'oldCar') || undefined, expectedDate: text(f, 'expectedDate') || undefined, assignedToId: text(f, 'to') === 'NEXT' ? undefined : text(f, 'to') || undefined, teamOfId: text(f, 'to') === 'NEXT' ? text(f, 'team') || undefined : undefined,
-          }));
+          });
+          if (toQuote) { go(`#/leads/${made.id}/quote`); return; }
+          setSaved(made);
           setMobile(''); setCar({}); setSource('Walk-in');
         }}>
           <div className="grid2">
             <Field label="Mobile"><input value={mobile} onChange={(e) => setMobile(e.target.value.replace(/\D/g, '').slice(0, 10))} inputMode="numeric" pattern="[6-9][0-9]{9}" title="10-digit mobile number" required autoComplete="off" /></Field>
             <Field label="Customer name"><input key={before?.id ?? 'new'} name="name" required minLength={2} autoComplete="off" defaultValue={before && !open ? before.name : ''} /></Field>
           </div>
-          {open ? <p className="notice">This mobile already has an open enquiry with <b>{open.assignedTo.name}</b>. <a href={`#/leads/${open.id}`}>Open it</a></p> : before ? <p className="notice">Came before: {before.model}, {words(before.stage).toLowerCase()}. With {before.assignedTo.name}.</p> : null}
+          {open ? <p className="notice">This mobile already has an open enquiry with <b>{open.assignedTo.name}</b>. <a href={toQuote ? `#/leads/${open.id}/quote` : `#/leads/${open.id}`}>{toQuote ? 'Make the quotation' : 'Open it'}</a></p> : before ? <p className="notice">Came before: {before.model}, {words(before.stage).toLowerCase()}. With {before.assignedTo.name}.</p> : null}
           <Dropdowns rows={data.cars} levels={modelLevels<Catalog['cars'][number]>()} chosen={car} onChange={setCar} />
           {user.role !== 'SALES' ? <StaffPicker key={picked?.vehicleType} staff={people} nextInTurn /> : null}
           <label className="check"><input type="checkbox" name="consent" /> Customer agrees to calls and WhatsApp</label>
@@ -95,7 +98,7 @@ export function NewLead() {
 }
 
 interface Lead extends Row {
-  altMobile: string | null; address: string | null; oldCar: string | null; expectedDate: string | null; consent: boolean; lostReason: string | null; lostTo: string | null; createdAt: string;
+  altMobile: string | null; address: string | null; oldCar: string | null; email: string | null; details: Record<string, string>; expectedDate: string | null; consent: boolean; lostReason: string | null; lostTo: string | null; createdAt: string;
   claimedAt?: string | null; claimNote?: string | null; claimClosedAt?: string | null;
   assignedTo: { id: string; name: string };
   activities: Array<{ id: string; type: string; note: string | null; actorName: string; createdAt: string }>;
@@ -142,6 +145,7 @@ export function LeadPage({ id }: { id: string }) {
             {open && seller ? (
               <div className="actions">
                 <a className="btn main" href={`#/leads/${id}/quote`}>Make quotation</a>
+                <CustomerDetails lead={l} onSaved={reload} />
                 <SheetButton label="Log follow-up" save="Save" submit={(f) => after(post(`/leads/${id}/follow-up`, { type: how, note: text(f, 'note'), nextFollowUpAt: new Date(text(f, 'next')).toISOString(), grade: grade || l.grade }))}>
                   <Choice label="How" value={how} onChange={setHow} options={[['CALL', 'Call'], ['WHATSAPP', 'WhatsApp'], ['VISIT', 'Met in person'], ['NOTE', 'Note']].map(([value, label]) => ({ value, label }))} />
                   <Field label="What did they say?"><textarea name="note" required minLength={3} rows={3} /></Field>

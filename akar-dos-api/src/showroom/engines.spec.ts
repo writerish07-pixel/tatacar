@@ -1,5 +1,6 @@
 import type { StepStatus } from '@prisma/client';
 import { calculateQuote, type PriceLine } from './pricing.engine';
+import { coatingLines, colourName, modelName, variantKey } from './pricing.columns';
 import { resolveSteps, STEPS, STEP_BY_CODE, validateStepData, type StepFacts } from './steps.engine';
 
 const lines: PriceLine[] = [
@@ -31,6 +32,18 @@ describe('quotation maths', () => {
     expect(() => quote({ chosenCodes: ['MADE_UP'] })).toThrow('not in the price list');
     expect(() => quote({ additionalDiscount: -1 })).toThrow('zero or more');
     expect(() => quote({ additionalDiscount: 1100000 })).toThrow('more than the price');
+  });
+});
+
+describe('dealer price list columns', () => {
+  it('writes models, colours and variants the same way everywhere', () => {
+    expect(['PUNCH 2.0', 'Punch 2.0', 'HARRIER EV', 'ALL', 'Tiago NRG'].map(modelName)).toEqual(['Punch 2.0', 'Punch 2.0', 'Harrier EV', 'ALL', 'Tiago NRG']);
+    expect(['PRISTIN_WHTE', 'PRISTINE WHITE', 'DAYTONA_GREY', 'PREWT_CRNBKH', 'SEAGRN_PREWT', 'Supernova Copper DT', 'EV_TEAL_BLUE'].map(colourName)).toEqual(['Pristine White', 'Pristine White', 'Daytona Grey', 'PREWT CRNBKH', 'SEAGRN PREWT', 'Supernova Copper DT', 'EV Teal Blue']);
+    expect(variantKey('Nexon EV 3.0 - Pure+')).not.toBe(variantKey('Nexon EV 3.0 Pure'));
+  });
+
+  it('reads coatings from the settings text and skips lines without a price', () => {
+    expect(coatingLines('Ceramic Coating: 25,000\n\nTeflon Coating = ₹15000\nWax').map((l) => [l.code, l.amount])).toEqual([['COATING:CERAMIC COATING', 25000], ['COATING:TEFLON COATING', 15000]]);
   });
 });
 

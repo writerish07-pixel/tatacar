@@ -1,4 +1,5 @@
-import type { Lead } from '@prisma/client';
+import type { Lead, Prisma, User } from '@prisma/client';
+import { isBoss } from './access';
 import { lineOf } from '../common/reporting';
 import type { Work } from './work.service';
 
@@ -15,10 +16,20 @@ export async function bosses(w: Work, lead: Pick<Lead, 'assignedToId' | 'vehicle
   return [line?.tl?.id ?? '', ...managers.map((m) => m.id)].filter(Boolean);
 }
 
+/** Extra discount each post may give on one car, from the price list. Empty: the person's own limit counts. */
+export interface CarLimits { sales?: number | null; leader?: number | null; manager?: number | null }
+
+export function limitOf(person: Pick<User, 'role' | 'discountCap'>, limits: CarLimits | Prisma.JsonValue): number {
+  if (isBoss(person)) return Infinity;
+  const car = (limits ?? {}) as CarLimits;
+  const forPost = person.role === 'SALES' ? car.sales : person.role === 'TL' ? car.leader : person.role === 'EV_MANAGER' || person.role === 'PV_MANAGER' ? car.manager : null;
+  return forPost ?? Number(person.discountCap ?? 0);
+}
+
 /** The nearest person whose limit covers the discount; the GM if nobody's does. */
-export async function approvers(w: Work, lead: Pick<Lead, 'assignedToId' | 'vehicleType' | 'branchId'>, amount: number, askerId: string): Promise<string[]> {
+export async function approvers(w: Work, lead: Pick<Lead, 'assignedToId' | 'vehicleType' | 'branchId'>, amount: number, askerId: string, limits: Prisma.JsonValue): Promise<string[]> {
   const people = await w.tx.user.findMany({ where: { id: { in: await bosses(w, lead) }, status: 'ACTIVE' } });
-  const able = people.filter((p) => p.id !== askerId && Number(p.discountCap ?? 0) >= amount);
+  const able = people.filter((p) => p.id !== askerId && limitOf(p, limits) >= amount);
   const leader = able.find((p) => p.role === 'TL');
   if (leader) return [leader.id];
   if (able.length > 0) return able.map((p) => p.id);

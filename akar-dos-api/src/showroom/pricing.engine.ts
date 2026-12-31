@@ -4,6 +4,12 @@
  */
 export type LineKind = 'DISCOUNT' | 'CHARGE';
 
+/**
+ * Where a line belongs. Lines without a group are plain: a discount or an
+ * optional charge counts when chosen, any other charge always counts.
+ */
+export type LineGroup = 'EXCHANGE' | 'LOYALTY' | 'CORPORATE' | 'RTO' | 'RTO_EXTRA' | 'INSURANCE' | 'ADDON' | 'WARRANTY' | 'COATING';
+
 /** A scheme discount or on-road charge taken from the dealer's price list. */
 export interface PriceLine {
   code: string;
@@ -12,7 +18,15 @@ export interface PriceLine {
   amount: number;
   /** Optional lines count only when chosen. Discounts are always optional. */
   optional: boolean;
+  group?: LineGroup;
+  /** Codes of which one must be chosen before this line can be. */
+  needs?: string[];
 }
+
+/** Groups in which only one line may be chosen. */
+const ONE_OF: Partial<Record<LineGroup, string>> = {
+  EXCHANGE: 'exchange or scrap offer', LOYALTY: 'loyalty offer', CORPORATE: 'corporate offer', RTO: 'type of registration', WARRANTY: 'extended warranty', COATING: 'coating',
+};
 
 export interface TcsRule {
   enabled: boolean;
@@ -25,18 +39,29 @@ export interface QuoteInput {
   lines: PriceLine[];
   chosenCodes: string[];
   additionalDiscount: number;
+  /** The second discount the salesperson types in. Approved together with the first. */
+  sss?: number;
   accessories: Array<{ name: string; price: number }>;
   tcs: TcsRule;
 }
 
+export interface QuoteLine {
+  label: string;
+  amount: number;
+  group?: LineGroup;
+}
+
 export interface QuoteResult {
   exShowroom: number;
-  discounts: Array<{ label: string; amount: number }>;
+  discounts: QuoteLine[];
   additionalDiscount: number;
+  sss: number;
   /** Price of the car after every discount. */
   billingPrice: number;
   tcs: number;
-  charges: Array<{ label: string; amount: number }>;
+  charges: QuoteLine[];
+  /** Null when the price list has no insurance for the car. */
+  insuranceBy: 'DEALER' | 'CUSTOMER' | null;
   carTotal: number;
   accessories: Array<{ name: string; price: number }>;
   accessoryTotal: number;
@@ -54,19 +79,36 @@ const paise = (rupees: number): number => {
 const rupees = (p: number): number => p / 100;
 const sum = (values: number[]): number => values.reduce((a, b) => a + b, 0);
 
-export function calculateQuote(input: QuoteInput): QuoteResult {
-  const known = new Set(input.lines.map((l) => l.code));
-  const unknown = input.chosenCodes.find((c) => !known.has(c));
-  if (unknown) {
-    throw new PricingError(`"${unknown}" is not in the price list for this car`);
+function checkChoices(lines: PriceLine[], codes: string[]): Set<string> {
+  const byCode = new Map(lines.map((l) => [l.code, l]));
+  const unknown = codes.find((c) => !byCode.has(c));
+  if (unknown) throw new PricingError(`"${unknown}" is not in the price list for this car`);
+  const chosen = new Set(codes);
+  for (const code of chosen) {
+    const line = byCode.get(code)!;
+    if (line.needs && !line.needs.some((n) => chosen.has(n))) {
+      const names = line.needs.map((n) => byCode.get(n)?.label ?? n).join(' or ');
+      throw new PricingError(`${line.label} is given only with ${names}`);
+    }
   }
-  const chosen = new Set(input.chosenCodes);
+  for (const [group, name] of Object.entries(ONE_OF)) {
+    if ([...chosen].filter((c) => byCode.get(c)!.group === group).length > 1) throw new PricingError(`Choose only one ${name}`);
+  }
+  if (lines.some((l) => l.group === 'RTO') && ![...chosen].some((c) => byCode.get(c)!.group === 'RTO')) {
+    throw new PricingError('Choose the type of registration');
+  }
+  return chosen;
+}
+
+export function calculateQuote(input: QuoteInput): QuoteResult {
+  const chosen = checkChoices(input.lines, input.chosenCodes);
   const discounts = input.lines.filter((l) => l.kind === 'DISCOUNT' && chosen.has(l.code));
   const charges = input.lines.filter((l) => l.kind === 'CHARGE' && (!l.optional || chosen.has(l.code)));
 
   const ex = paise(input.exShowroom);
   const additional = paise(input.additionalDiscount);
-  const billing = ex - sum(discounts.map((l) => paise(l.amount))) - additional;
+  const sss = paise(input.sss ?? 0);
+  const billing = ex - sum(discounts.map((l) => paise(l.amount))) - additional - sss;
   if (billing <= 0) {
     throw new PricingError('Discounts are more than the price of the car');
   }
@@ -75,14 +117,18 @@ export function calculateQuote(input: QuoteInput): QuoteResult {
   const tcs = rule.enabled && billing > paise(rule.threshold) ? Math.round((billing * rule.ratePercent) / 100) : 0;
   const carTotal = billing + tcs + sum(charges.map((l) => paise(l.amount)));
   const accessoryTotal = sum(input.accessories.map((a) => paise(a.price)));
+  const line = ({ label, amount, group }: PriceLine): QuoteLine => ({ label, amount, ...(group ? { group } : {}) });
+  const insurance = input.lines.find((l) => l.group === 'INSURANCE');
 
   return {
     exShowroom: rupees(ex),
-    discounts: discounts.map(({ label, amount }) => ({ label, amount })),
+    discounts: discounts.map(line),
     additionalDiscount: rupees(additional),
+    sss: rupees(sss),
     billingPrice: rupees(billing),
     tcs: rupees(tcs),
-    charges: charges.map(({ label, amount }) => ({ label, amount })),
+    charges: charges.map(line),
+    insuranceBy: insurance ? (chosen.has(insurance.code) ? 'DEALER' : 'CUSTOMER') : null,
     carTotal: rupees(carTotal),
     accessories: input.accessories,
     accessoryTotal: rupees(accessoryTotal),

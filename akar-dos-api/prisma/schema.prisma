@@ -390,6 +390,10 @@ model PriceListItem {
   exShowroom  Decimal     @map("ex_showroom") @db.Decimal(12, 2)
   colours     String[]    @default([])
   lines       Json        @default("[]")
+  /// Extra discount each post may give on this car. Never sent to the app.
+  salesCap    Decimal?    @map("sales_cap") @db.Decimal(12, 2)
+  leaderCap   Decimal?    @map("leader_cap") @db.Decimal(12, 2)
+  managerCap  Decimal?    @map("manager_cap") @db.Decimal(12, 2)
   active      Boolean     @default(true)
   updatedAt   DateTime    @updatedAt @map("updated_at")
 
@@ -409,6 +413,7 @@ model InventoryUnit {
   stockDate   DateTime    @map("stock_date") @db.Date
   location    String?
   keyNumber   String?     @map("key_number")
+  engineNo    String?     @map("engine_no")
   status      UnitStatus  @default(AVAILABLE)
   createdAt   DateTime    @default(now()) @map("created_at")
   updatedAt   DateTime    @updatedAt @map("updated_at")
@@ -466,6 +471,8 @@ model Lead {
   claimNote      String?       @map("claim_note")
   claimClosedAt  DateTime?     @map("claim_closed_at")
   lastCheckedAt  DateTime?     @map("last_checked_at")
+  /// What the printed papers need: PAN, GSTIN, registration address and so on.
+  details        Json          @default("{}")
   createdAt      DateTime      @default(now()) @map("created_at")
   updatedAt      DateTime      @updatedAt @map("updated_at")
 
@@ -536,6 +543,13 @@ model Quotation {
   modelYear          Int             @map("model_year")
   exShowroom         Decimal         @map("ex_showroom") @db.Decimal(12, 2)
   breakdown          Json
+  /// What was chosen in the form, so that it can be changed without starting again.
+  choices            Json?
+  /// Bank and loan the customer wants.
+  finance            Json?
+  /// Extra discount each post may give on this car. Never sent to the app.
+  limits             Json?
+  /// Additional discount and SSS together: the part that needs approval.
   additionalDiscount Decimal         @default(0) @map("additional_discount") @db.Decimal(12, 2)
   accessoryTotal     Decimal         @default(0) @map("accessory_total") @db.Decimal(12, 2)
   total              Decimal         @db.Decimal(12, 2)
@@ -571,6 +585,8 @@ model Booking {
   purchaseMode   PurchaseMode  @map("purchase_mode")
   status         BookingStatus @default(ACTIVE)
   promisedDate   DateTime?     @map("promised_date") @db.Date
+  deliveryPlace  String?       @map("delivery_place")
+  instructions   String?
   /// Quotation total without accessories; frozen at booking.
   carTotal       Decimal       @map("car_total") @db.Decimal(12, 2)
   accessoryTotal Decimal       @default(0) @map("accessory_total") @db.Decimal(12, 2)

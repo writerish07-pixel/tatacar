@@ -2,7 +2,7 @@ import { PaymentMode, PurchaseMode, LeadGrade } from '@prisma/client';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize, IsArray, IsBoolean, IsDateString, IsEmail, IsEnum, IsIn, IsInt, IsNumber, IsObject, IsOptional,
-  IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength,
+  IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateNested,
 } from 'class-validator';
 
 export class CreateLeadDto {
@@ -60,12 +60,42 @@ export class DriveInDto {
   @IsString() @MinLength(2) @MaxLength(1000) feedback!: string;
 }
 
+export class FinanceDto {
+  /** Through the showroom, or a bank the customer arranges. */
+  @IsIn(['SHOWROOM', 'OWN_BANK']) by!: 'SHOWROOM' | 'OWN_BANK';
+  @IsString() @MinLength(2) @MaxLength(80) bank!: string;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(100000000) amount?: number;
+  @IsOptional() @IsInt() @Min(1) @Max(120) months?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(40) rate?: number;
+}
 export class CreateQuotationDto {
   @IsUUID() priceListId!: string;
   @IsString() @MinLength(2) @MaxLength(80) colour!: string;
   @IsArray() @ArrayMaxSize(60) @IsString({ each: true }) chosenCodes!: string[];
   @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(100000000) additionalDiscount!: number;
   @IsArray() @ArrayMaxSize(100) @IsUUID('all', { each: true }) accessoryIds!: string[];
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(100000000) sss?: number;
+  @IsOptional() @ValidateNested() @Type(() => FinanceDto) finance?: FinanceDto;
+}
+/** What the printed papers need about the customer. Empty text clears a field. */
+export class LeadDetailsDto {
+  @IsOptional() @IsString() @MinLength(2) @MaxLength(120) name?: string;
+  @IsOptional() @Matches(/^$|^[6-9]\d{9}$/, { message: 'Second mobile must be a 10-digit Indian number' }) altMobile?: string;
+  @IsOptional() @Matches(/^$|^[^\s@]+@[^\s@]+\.[^\s@]+$/, { message: 'Email is not valid' }) @MaxLength(120) email?: string;
+  @IsOptional() @IsString() @MaxLength(300) address?: string;
+  @IsOptional() @IsString() @MaxLength(200) oldCar?: string;
+  @IsOptional() @IsString() @MaxLength(120) guardian?: string;
+  @IsOptional() @IsString() @MaxLength(80) city?: string;
+  @IsOptional() @Matches(/^$|^[1-9]\d{5}$/, { message: 'PIN code must have 6 digits' }) pin?: string;
+  @IsOptional() @IsString() @MaxLength(400) registrationAddress?: string;
+  @IsOptional() @Matches(/^$|^[A-Z]{5}\d{4}[A-Z]$/, { message: 'PAN must look like ABCDE1234F' }) pan?: string;
+  @IsOptional() @Matches(/^$|^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$/, { message: 'GST number must have 15 characters, like 08ABCDE1234F1Z5' }) gstin?: string;
+  @IsOptional() @Matches(/^$|^\d{4}-\d{2}-\d{2}$/, { message: 'Date of birth is not valid' }) dob?: string;
+  @IsOptional() @IsString() @MaxLength(120) company?: string;
+  @IsOptional() @IsString() @MaxLength(80) designation?: string;
+  @IsOptional() @IsString() @MaxLength(80) use?: string;
+  @IsOptional() @Matches(/^$|^(19|20)\d{2}$/, { message: 'Year of the old car is not valid' }) oldCarYear?: string;
+  @IsOptional() @Matches(/^\d{0,9}$/, { message: 'Value of the old car must be a number' }) oldCarValue?: string;
 }
 export class DecisionDto {
   @IsBoolean() approve!: boolean;
@@ -76,6 +106,10 @@ export class CreateBookingDto {
   @IsUUID() quotationId!: string;
   @IsEnum(PurchaseMode) purchaseMode!: PurchaseMode;
   @IsOptional() @IsDateString() promisedDate?: string;
+  /** Needed only if the quotation has no colour. */
+  @IsOptional() @IsString() @MinLength(2) @MaxLength(80) colour?: string;
+  @IsOptional() @IsString() @MaxLength(120) deliveryPlace?: string;
+  @IsOptional() @IsString() @MaxLength(500) instructions?: string;
 }
 export class ColourDto {
   @IsString() @MinLength(2) @MaxLength(80) colour!: string;
@@ -130,6 +164,8 @@ export class UnitStatusDto {
 }
 export class ImportDto {
   @IsArray() @ArrayMaxSize(5000) @IsObject({ each: true }) rows!: Array<Record<string, string | number | boolean | null>>;
+  /** The file is the whole list: what is not in it is no longer sold or in stock. */
+  @IsOptional() @IsBoolean() full?: boolean;
 }
 export class SettingsDto {
   @IsObject() values!: Record<string, unknown>;

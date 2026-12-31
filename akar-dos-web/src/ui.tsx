@@ -51,7 +51,26 @@ export function useAction() {
 }
 
 // ───────────── Formatting ─────────────
-export const inr = (n: number | string | null | undefined) => `₹${Number(n ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+export const inr = (n: number | string | null | undefined) => `₹${Number(n ?? 0).toLocaleString('en-IN', { minimumFractionDigits: Number.isInteger(Number(n ?? 0)) ? 0 : 2, maximumFractionDigits: 2 })}`;
+/** Variants in the price list often start with the model already: Safari Pure, not Safari Safari Pure. */
+export const carName = (c: { model: string; variant: string }): string => (c.variant.toLowerCase().startsWith(c.model.toLowerCase().split(' ')[0]) ? c.variant : `${c.model} ${c.variant}`);
+
+const ONES = ' One Two Three Four Five Six Seven Eight Nine Ten Eleven Twelve Thirteen Fourteen Fifteen Sixteen Seventeen Eighteen Nineteen'.split(' ');
+const TENS = '  Twenty Thirty Forty Fifty Sixty Seventy Eighty Ninety'.split(' ');
+function spell(n: number): string {
+  if (n < 20) return ONES[n];
+  if (n < 100) return `${TENS[Math.floor(n / 10)]} ${ONES[n % 10]}`;
+  for (const [size, name] of [[10000000, 'Crore'], [100000, 'Lakh'], [1000, 'Thousand'], [100, 'Hundred']] as const) {
+    if (n >= size) return `${spell(Math.floor(n / size))} ${name} ${spell(n % size)}`;
+  }
+  return '';
+}
+/** Rupees Twelve Lakh Fifty Thousand Only */
+export function rupeesInWords(amount: number): string {
+  const paise = Math.round(amount * 100);
+  const part = paise % 100;
+  return `Rupees ${spell(Math.floor(paise / 100)) || 'Zero'}${part ? ` and ${spell(part)} Paise` : ''} Only`.replace(/\s+/g, ' ');
+}
 const zone = { timeZone: 'Asia/Kolkata' } as const;
 export const day = (d: string | null | undefined) => (d ? new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', ...zone }) : '');
 export const when = (d: string | null | undefined) => (d ? new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', ...zone }) : '');

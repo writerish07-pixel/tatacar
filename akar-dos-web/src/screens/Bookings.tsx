@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import { post } from '../api';
-import { eq, useCatalog } from '../catalog';
-import { ActionForm, Choice, day, Empty, Field, inr, Loader, Page, Pager, Sheet, SheetButton, Tabs, Tag, text, useAction, useLoad, useUser, whatsapp, when, words, roleName, Problem } from '../ui';
+import { accessoriesFor, eq, useCatalog } from '../catalog';
+import { ActionForm, Choice, day, Empty, Field, inr, rupeesInWords, Loader, Page, Pager, Sheet, SheetButton, Tabs, Tag, text, useAction, useLoad, useUser, whatsapp, when, words, roleName, Problem, carName } from '../ui';
 import { ColourField } from '../cascade';
 import { Documents, FilePicker, Preview, ViewFile, type Doc } from '../files';
-import { AccessoryPicker, BillTable, Letterhead, type Breakdown, type Company } from './Quotations';
+import { CustomerDetails, type Person } from './Customer';
+import { BookingPaper, PaperPage } from './Papers';
+import { AccessoryPicker, BillTable, type Breakdown, type Company, type Finance } from './Quotations';
 
 interface Row { id: string; number: number; model: string; variant: string; colour: string; status: string; total: number; paid: number; cancelAskedAt: string | null; lead: { name: string }; sales: { name: string }; unit: { vin: string } | null; waitingOn: string[]; createdAt: string }
 
@@ -21,7 +23,7 @@ export function Bookings({ start = 'active' }: { start?: string }) {
         <div className="rows">
           {data.map((b) => (
             <a key={b.id} className="row" href={`#/bookings/${b.id}`}>
-              <span><b>{b.lead.name}</b><small>{b.number}, {b.model} {b.variant}, {b.colour}. By {b.sales.name}</small>{b.status === 'ACTIVE' ? <small>Now: {b.cancelAskedAt ? 'Cancellation asked' : b.waitingOn.join(', ')}</small> : null}</span>
+              <span><b>{b.lead.name}</b><small>{b.number}, {carName(b)}, {b.colour}. By {b.sales.name}</small>{b.status === 'ACTIVE' ? <small>Now: {b.cancelAskedAt ? 'Cancellation asked' : b.waitingOn.join(', ')}</small> : null}</span>
               <span className="right">{b.status === 'ACTIVE' ? <Tag value={b.unit ? 'ALLOCATED' : 'WAITING'} /> : <Tag value={b.status} />}<small>{inr(b.paid)} of {inr(b.total)}</small></span>
             </a>
           ))}
@@ -35,12 +37,12 @@ export function Bookings({ start = 'active' }: { start?: string }) {
 interface StepField { name: string; label: string; type: 'text' | 'number' | 'check'; required: boolean; pattern?: string; hint?: string }
 interface Step { code: string; label: string; status: string; roles: string[]; auto: boolean; fields: StepField[]; data: Record<string, string | number | boolean>; doneAt: string | null; doneByName: string | null; readyAt: string | null; mine: boolean }
 interface Payment { id: string; receiptNo: number; amount: string; mode: string; reference: string | null; status: string; receivedByName: string; decidedByName: string | null; rejectReason: string | null; createdAt: string; proof: { id: string } | null }
-interface Booking {
+export interface Booking {
   id: string; number: number; model: string; fuel: string; variant: string; colour: string; modelYear: number; status: string; purchaseMode: string; promisedDate: string | null; total: number; paid: number; balance: number;
   carTotal: string; accessoryTotal: string; accessories: Array<{ name: string; price: number }>; queuedAt: string | null; queuePlace: number | null; cancelAskedAt: string | null; cancelReason: string | null; refundDue: string | null; refundedAt: string | null; refundRef: string | null;
-  createdAt: string; deliveredAt: string | null; settings: Company; quotation: { id: string; breakdown: Breakdown; status: string; additionalDiscount: string }; documents: Doc[];
-  lead: { id: string; name: string; mobile: string; address: string | null }; sales: { id: string; name: string };
-  unit: { vin: string; location: string | null; keyNumber: string | null; stockDate: string } | null; steps: Step[]; payments: Payment[];
+  createdAt: string; deliveredAt: string | null; allocatedAt: string | null; deliveryPlace: string | null; instructions: string | null; settings: Company; quotation: { id: string; breakdown: Breakdown; finance: Finance | null; status: string; additionalDiscount: string }; documents: Doc[];
+  lead: Person & { mobile: string }; sales: { id: string; name: string; teamLeader: { name: string } | null };
+  unit: { vin: string; engineNo: string | null; location: string | null; keyNumber: string | null; stockDate: string } | null; steps: Step[]; payments: Payment[];
 }
 
 function ProofForm({ b, done }: { b: Booking; done: () => void }) {
@@ -70,9 +72,12 @@ function ProofForm({ b, done }: { b: Booking; done: () => void }) {
 function StepForm({ b, step, done, reload }: { b: Booking; step: Step; done: () => void; reload: () => void }) {
   const cat = useCatalog();
   const [picked, setPicked] = useState<string[] | null>(null);
-  const items = (cat.data?.accessories ?? []).filter((a) => a.model === 'ALL' || eq(a.model, b.model) || b.accessories.some((x) => x.name === a.name));
+  const fits = accessoriesFor(cat.data?.accessories ?? [], b);
+  const items = [...fits, ...(cat.data?.accessories ?? []).filter((a) => !fits.includes(a) && eq(a.model, b.model) && b.accessories.some((x) => x.name === a.name))];
   const chosen = picked ?? items.filter((a) => b.accessories.some((x) => x.name === a.name)).map((a) => a.id);
   const list = step.code === 'ACCESSORY_ORDER';
+  // Already given for the quotation, so nobody types it twice.
+  const known: Record<string, string | number | undefined> = step.code === 'DOCUMENTS' ? { nameOnPapers: b.lead.name, pan: b.lead.details.pan, gstin: b.lead.details.gstin } : step.code === 'LOAN' ? { bank: b.quotation.finance?.bank, loanAmount: b.quotation.finance?.amount } : {};
   if (list && !cat.data) return <Loader error={cat.error} onRetry={cat.reload} />;
   return (
     <>
@@ -94,7 +99,7 @@ function StepForm({ b, step, done, reload }: { b: Booking; step: Step; done: () 
         <label className="check" key={x.name}><input type="checkbox" name={x.name} required={x.required} defaultChecked={step.data[x.name] === true} /> {x.label}</label>
       ) : (
         <Field key={x.name} label={x.required ? x.label : `${x.label} (optional)`} hint={x.hint}>
-          <input name={x.name} type={x.type === 'number' ? 'number' : 'text'} min={x.type === 'number' ? 0 : undefined} step="any" required={x.required} defaultValue={step.data[x.name] === undefined ? '' : String(step.data[x.name])} />
+          <input name={x.name} type={x.type === 'number' ? 'number' : 'text'} min={x.type === 'number' ? 0 : undefined} step="any" required={x.required} defaultValue={String(step.data[x.name] ?? known[x.name] ?? '')} />
         </Field>
       ))}
     </ActionForm>
@@ -155,7 +160,7 @@ export function BookingPage({ id }: { id: string }) {
       <div className="cols">
         <div>
           <section className="card">
-            <p className="big">{b.model} {b.variant}</p>
+            <p className="big">{carName(b)}</p>
             <p className="muted">Booking {b.number}, {b.fuel}, {b.colour}, {b.modelYear}. {b.purchaseMode === 'LOAN' ? 'Bank loan' : 'Own money'}. By {b.sales.name}, {day(b.createdAt)}</p>
             <dl>
               <dt>Car</dt><dd>{b.unit ? <><b>{b.unit.vin}</b>{b.unit.location ? `, ${b.unit.location}` : ''}{b.unit.keyNumber ? `, key ${b.unit.keyNumber}` : ''}</> : b.queuePlace ? `Waiting list, number ${b.queuePlace}` : b.status === 'ACTIVE' ? 'Held once Accounts confirms the first payment' : 'None'}</dd>
@@ -164,8 +169,9 @@ export function BookingPage({ id }: { id: string }) {
             </dl>
             <div className="actions">
               {seller || is('ACCOUNTS_MANAGER', 'CASHIER_MANAGER') ? <button className="btn" onClick={() => setPaper('form')}>Booking form</button> : null}
+              {seller ? <CustomerDetails lead={b.lead} onSaved={reload} /> : null}
               {b.status === 'DELIVERED' ? <button className="btn" onClick={() => setPaper('gate')}>Gate pass</button> : null}
-              {seller ? <a className="btn" target="_blank" rel="noreferrer" href={whatsapp(b.lead.mobile, `Hello ${b.lead.name}, about your ${b.model} ${b.variant}, booking ${b.number}: paid ${inr(b.paid)}, balance ${inr(b.balance)}. ${user.name}, ${b.settings.companyName}`)}>WhatsApp</a> : null}
+              {seller ? <a className="btn" target="_blank" rel="noreferrer" href={whatsapp(b.lead.mobile, `Hello ${b.lead.name}, about your ${carName(b)}, booking ${b.number}: paid ${inr(b.paid)}, balance ${inr(b.balance)}. ${user.name}, ${b.settings.companyName}`)}>WhatsApp</a> : null}
               {seller && active && pdi?.status !== 'DONE' ? <SheetButton label="Change colour" save="Change" submit={(f) => after(post(`/bookings/${id}/colour`, { colour: text(f, 'colour') }))}><ColourField car={b} /></SheetButton> : null}
               {seller && active ? <SheetButton label="Ask to cancel" save="Send for approval" saveTone="danger" submit={(f) => after(post(`/bookings/${id}/cancel`, { reason: text(f, 'reason') }))}><Field label="Why does the customer want to cancel?"><textarea name="reason" required minLength={3} /></Field></SheetButton> : null}
             </div>
@@ -217,21 +223,22 @@ function Paper({ b, kind, onBack }: { b: Booking; kind: 'form' | 'gate' | Paymen
   const title = receipt ? 'Receipt' : kind === 'gate' ? 'Gate pass' : 'Booking form';
   return (
     <Page title={title} action={<div className="actions"><button className="btn" onClick={onBack}>Back</button><button className="btn main" onClick={() => window.print()}>Print or save PDF</button></div>}>
-      <article className="paper">
-        <Letterhead s={b.settings} title={title} right={[receipt ? `Receipt ${receipt.receiptNo}` : `Booking ${b.number}`, day(receipt ? receipt.createdAt : kind === 'gate' ? b.deliveredAt : b.createdAt)]} />
-        <div className="two"><div><small>Customer</small><b>{String(step('DOCUMENTS').nameOnPapers ?? b.lead.name)}</b><span>{b.lead.mobile}</span><span>{b.lead.address}</span></div><div><small>Car</small><b>{b.model} {b.variant}</b><span>{b.fuel}, {b.colour}, {b.modelYear}</span>{b.unit ? <span>Chassis {b.unit.vin}</span> : null}</div></div>
-        {receipt ? (
-          <><p className="big">{inr(receipt.amount)}</p><p>{modeName(receipt.mode)}{receipt.reference ? `, reference ${receipt.reference}` : ''}, for booking {b.number}. Received by {receipt.receivedByName}.</p>
-            {receipt.status !== 'VERIFIED' ? <p className="fine">Subject to the money reaching our account.</p> : null}</>
-        ) : kind === 'gate' ? (
-          <dl><dt>Registration</dt><dd>{String(step('REGISTRATION').registrationNo ?? '')}</dd><dt>Invoice</dt><dd>{String(step('INVOICE').invoiceNo ?? '')}</dd><dt>Insurance policy</dt><dd>{String(step('INSURANCE').policyNo ?? '')}</dd><dt>Handed to</dt><dd>{String(step('DELIVERY').receivedBy ?? '')}</dd><dt>Released by</dt><dd>{b.steps.find((s) => s.code === 'DELIVERY')?.doneByName}</dd></dl>
-        ) : (
-          <><BillTable b={{ ...b.quotation.breakdown, accessories: b.accessories, accessoryTotal: Number(b.accessoryTotal), total: b.total }} />
-            <p>Paid and verified: <b>{inr(b.paid)}</b>. Balance: <b>{inr(b.balance)}</b>. {b.purchaseMode === 'LOAN' ? 'Paying by bank loan.' : 'Paying with own money.'} {b.promisedDate ? `Promised for ${day(b.promisedDate)}.` : ''}</p>
-            <p className="pre fine">{b.settings.quotationTerms}{b.settings.cancellationCharge ? `\nCancellation charge: ${inr(b.settings.cancellationCharge)}.` : ''}</p></>
-        )}
-        <div className="signs"><span>Customer signature</span><span>For {b.settings.companyName}</span></div>
-      </article>
+      {!receipt && kind === 'form' ? <BookingPaper b={b} /> : (
+        <PaperPage s={b.settings} title={title} signs={['Customer', `For ${b.settings.companyName}`]}
+          meta={receipt ? [['Receipt no.', String(receipt.receiptNo)], ['Date', day(receipt.createdAt)], ['Booking no.', String(b.number)]] : [['Booking no.', String(b.number)], ['Date', day(b.deliveredAt)]]}>
+          <div className="two">
+            <section className="facts"><h3>Customer</h3><b>{String(step('DOCUMENTS').nameOnPapers ?? b.lead.name)}</b><span>{b.lead.mobile}</span><span>{b.lead.address}</span></section>
+            <section className="facts"><h3>Car</h3><b>{carName(b)}</b><span>{b.fuel}, {b.colour}, {b.modelYear}</span>{b.unit ? <span>Chassis {b.unit.vin}</span> : null}</section>
+          </div>
+          {receipt ? (
+            <><div className="grand"><span>Received</span><b>{inr(receipt.amount)}</b></div><p className="in-words">{rupeesInWords(Number(receipt.amount))}</p>
+              <p>{modeName(receipt.mode)}{receipt.reference ? `, reference ${receipt.reference}` : ''}, for booking {b.number}. Received by {receipt.receivedByName}.</p>
+              {receipt.status !== 'VERIFIED' ? <p className="fine">Subject to the money reaching our account.</p> : null}</>
+          ) : (
+            <dl><dt>Registration</dt><dd>{String(step('REGISTRATION').registrationNo ?? '')}</dd><dt>Invoice</dt><dd>{String(step('INVOICE').invoiceNo ?? '')}</dd><dt>Insurance policy</dt><dd>{String(step('INSURANCE').policyNo ?? '')}</dd><dt>Handed to</dt><dd>{String(step('DELIVERY').receivedBy ?? '')}</dd><dt>Released by</dt><dd>{b.steps.find((s) => s.code === 'DELIVERY')?.doneByName}</dd></dl>
+          )}
+        </PaperPage>
+      )}
     </Page>
   );
 }

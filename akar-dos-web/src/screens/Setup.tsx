@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import readXlsxFile from 'read-excel-file/browser';
+import readXlsxFile from 'read-excel-file/universal-single-thread';
 import { patch, post, type Role } from '../api';
-import { ActionForm, Choice, Field, Loader, Page, Problem, Sheet, Tag, text, useAction, useLoad, useUser, roleName } from '../ui';
+import { ActionForm, Field, Loader, Page, Problem, Sheet, Tag, text, useAction, useLoad, useUser, roleName } from '../ui';
 
 const ROLES: Role[] = ['OWNER', 'GM', 'EV_MANAGER', 'PV_MANAGER', 'TL', 'SALES', 'RECEPTION', 'TD_COORDINATOR', 'CASHIER_MANAGER', 'ACCOUNTS_MANAGER', 'FINANCE_MANAGER', 'ACCESSORIES_MANAGER', 'PDI_MANAGER', 'INSURANCE_EXEC', 'RTO_EXEC', 'CRM_EXEC'];
 interface Person { id: string; salesTeamId: string; name: string; role: Role; vehicleType: string; teamLeaderId: string | null; managerId: string | null; discountCap: string | null; status: string }
@@ -65,7 +65,7 @@ export function Staff() {
             {!p ? <Field label="Login ID" hint="Letters, digits and _ only, like RAVI_01"><input name="login" required pattern="[A-Za-z0-9_]{3,64}" /></Field> : null}
             <JobFields people={data} person={p} roles={ROLES.filter((r) => r !== 'OWNER' || me.role === 'OWNER' || p?.role === 'OWNER')} />
             <Field label="Sells"><select name="type" defaultValue={p?.vehicleType ?? 'ALL'}><option value="ALL">EV and PV</option><option value="EV">EV</option><option value="PV">PV</option></select></Field>
-            <Field label="Extra discount limit (₹)" hint="They can give or approve up to this without asking. 0 means always ask."><input name="cap" type="number" min={0} defaultValue={Number(p?.discountCap ?? 0)} /></Field>
+            <Field label="Extra discount limit (₹)" hint="Used for cars whose price list has no limits. 0 means always ask."><input name="cap" type="number" min={0} defaultValue={Number(p?.discountCap ?? 0)} /></Field>
             <Field label={p ? 'New password' : 'First password'} hint={p ? 'Leave empty to keep the old one' : 'At least 8 characters'}><input name="password" type="text" autoComplete="off" minLength={8} maxLength={72} required={!p} /></Field>
             {p ? <Field label="Login"><select name="status" defaultValue={p.status}><option value="ACTIVE">Working</option><option value="INACTIVE">Switched off</option></select></Field> : null}
           </ActionForm>
@@ -76,12 +76,25 @@ export function Staff() {
 }
 
 type Cell = string | number | boolean | null;
-const KINDS: Array<{ value: string; label: string; columns: string[]; sample: string[]; help: string }> = [
-  { value: 'prices', label: 'Price list', columns: ['Model', 'Fuel', 'Variant', 'Year', 'Colours', 'Ex-Showroom', 'Discount: Consumer', 'Discount: Exchange', 'Charge: Road tax', 'Charge: Insurance', 'Optional: Extended warranty'], sample: ['Nexon', 'Petrol', 'Example variant', '2026', 'White / Grey / Blue', '1000000', '20000', '15000', '90000', '45000', '12000'], help: 'In Colours, write every colour of the variant with / between them. These lists fill all the dropdowns. Start a column name with "Discount:", "Charge:" or "Optional:" and it appears in quotations by that name. Uploading again updates the prices.' },
-  { value: 'stock', label: 'Stock', columns: ['Chassis No', 'Model', 'Fuel', 'Variant', 'Colour', 'Year', 'Stock Date', 'Status', 'Location', 'Key No'], sample: ['MAT000000EXAMPLE1', 'Nexon', 'Petrol', 'Example variant', 'White', '2026', '31/12/2026', 'Available', 'Yard A', 'K-12'], help: 'Status can be Available, Demo, Transit or Blocked. Free cars go to waiting customers at once. Cars missing from the file are left as they are.' },
-  { value: 'accessories', label: 'Accessories', columns: ['Name', 'Model', 'Price'], sample: ['Floor mats', 'ALL', '2500'], help: 'Use ALL when it fits every model.' },
-  { value: 'staff', label: 'Staff', columns: ['Login ID', 'Name', 'Role', 'Vehicle Type', 'Reports To', 'Discount Limit', 'Password'], sample: ['RAVI_01', 'Example Name', 'SALES', 'PV', '', '0', ''], help: `Reports To is the Login ID of the team leader, sales manager or GM directly above. Put seniors first: GM, sales managers, team leaders, salespeople. Jobs: ${ROLES.join(', ')}.` },
-  { value: 'leads', label: 'Enquiries', columns: ['Name', 'Mobile', 'Model', 'Fuel', 'Source', 'Address', 'Salesperson'], sample: ['Example Customer', '9000000000', 'Nexon', 'Petrol', 'Company lead', 'Vaishali Nagar', ''], help: 'Leave Salesperson empty to share them out in turn. Numbers that already have an open enquiry are skipped.' },
+interface Kind { value: string; label: string; help: string; full?: string; match: (has: (...names: string[]) => boolean, count: number) => boolean }
+/** In the order they must be uploaded: colours need the prices, stock takes its names from the prices. */
+const KINDS: Kind[] = [
+  { value: 'prices', label: 'Price list', help: 'One row for each variant and year: ex-showroom price, schemes, registration, insurance, warranty and the discount limits. Fills every dropdown.', full: 'Stop quoting cars that are not in this file', match: (has) => has('year') && has('variant') && has('esp', 'exshowroom', 'exshowroomprice') && !has('quotationid') },
+  { value: 'colours', label: 'Colours', help: 'One row for each colour of a variant.', match: (has) => has('variant') && has('colorname', 'colourname', 'colour', 'color') && !has('vc') && !has('year') && !has('manufacturingyear', 'material') },
+  { value: 'accessories', label: 'Accessories', help: 'Name and price for each model. ALL fits every car.', match: (has) => has('name') && has('ppl', 'model') && has('amount', 'price') },
+  { value: 'coatings', label: 'Coatings', help: 'Ceramic, Teflon and so on, with the price.', match: (has) => has('vas', 'coating') && has('amount', 'price') },
+  { value: 'banks', label: 'Loan banks', help: 'Banks for loans through the showroom.', match: (has, n) => n <= 2 && has('hpn', 'bank') },
+  { value: 'details', label: 'Dealer details', help: 'Address, GST number, bank account and terms for the printed papers.', match: (has) => has('setting') && has('value') },
+  { value: 'stock', label: 'Stock', help: "Your cars by chassis number. Tata's DealerStock sheet works as it is.", full: 'Block cars that are not in this file', match: (has) => has('chasisno', 'chassisno', 'vin', 'chassisnumber') && has('variant', 'productline') && !has('region', 'dealercode') },
+  { value: 'staff', label: 'Staff', help: 'Logins, jobs and who reports to whom. Seniors first.', match: (has) => has('loginid', 'salesteamid') && has('role') },
+  { value: 'leads', label: 'Enquiries', help: 'Customers to follow up. Without a salesperson they are shared out in turn.', match: (has) => has('mobile') && has('name', 'customername') && has('model') && has('fuel') },
+];
+const SAMPLES: Array<[string, string, string]> = [
+  ['price-list-sample.xlsx', 'Price list', 'Prices, colours, accessories, coatings and banks, one sheet each'],
+  ['stock-sample.xlsx', 'Stock', 'Cars by chassis number'],
+  ['staff-sample.xlsx', 'Staff', 'Logins and jobs'],
+  ['dealer-details-sample.xlsx', 'Dealer details', 'Address, GST, bank account, terms'],
+  ['enquiries-sample.xlsx', 'Enquiries', 'Customers to follow up'],
 ];
 
 function parseCsv(input: string): string[][] {
@@ -103,57 +116,99 @@ function parseCsv(input: string): string[][] {
   rows[rows.length - 1].push(cell);
   return rows;
 }
-async function readFile(file: File): Promise<Array<Record<string, Cell>>> {
+interface FoundSheet { name: string; kind: Kind | null; rows: Array<Record<string, Cell>>; headAt: number }
+const plain = (v: unknown) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const cell = (v: unknown): Cell => (v instanceof Date ? v.toISOString().slice(0, 10) : typeof v === 'number' || typeof v === 'boolean' ? v : v === null || v === undefined ? null : String(v));
+
+/** Reads every sheet and tells what each one is from its headings, which may be in any of the first five rows. */
+async function readSheets(file: File): Promise<FoundSheet[]> {
   if (!/\.(csv|xlsx)$/i.test(file.name)) throw new Error('Choose an Excel (.xlsx) or CSV file. Save an old .xls file as .xlsx first.');
-  const table: unknown[][] = /\.csv$/i.test(file.name) ? parseCsv(await file.text()) : ((await readXlsxFile(file)) as unknown as Array<{ data: unknown[][] }>)[0].data;
-  const [head, ...body] = table;
-  const names = head.map((h) => String(h ?? '').trim());
-  const cell = (v: unknown): Cell => (v instanceof Date ? v.toISOString().slice(0, 10) : typeof v === 'number' || typeof v === 'boolean' ? v : v === null || v === undefined ? null : String(v));
-  return body.map((r) => Object.fromEntries(names.map((n, i) => [n, cell(r[i])] as const).filter(([n]) => n)));
+  const sheets = /\.csv$/i.test(file.name)
+    ? [{ sheet: file.name, data: parseCsv(await file.text()) as unknown[][] }]
+    : ((await readXlsxFile(file)) as unknown as Array<{ sheet: string; data: unknown[][] }>);
+  return sheets.map(({ sheet, data }) => {
+    for (let at = 0; at < Math.min(5, data.length); at++) {
+      const heads = data[at].map((h) => String(h ?? '').trim());
+      const keys = new Set(heads.map(plain).filter(Boolean));
+      const kind = KINDS.find((k) => k.match((...names) => names.some((n) => keys.has(n)), keys.size));
+      if (!kind) continue;
+      const rows = data.slice(at + 1).map((r) => Object.fromEntries(heads.map((n, i) => [n, cell(r[i])] as const).filter(([n]) => n)));
+      while (rows.length && Object.values(rows[rows.length - 1]).every((v) => v === null || v === '')) rows.pop();
+      return { name: sheet, kind, rows, headAt: at };
+    }
+    return { name: sheet, kind: null, rows: [], headAt: 0 };
+  });
 }
 
+interface Result { added: number; updated: number; errors: Array<{ row: number; message: string }>; notes: string[] }
 export function Imports() {
-  const [kind, setKind] = useState('prices');
-  const [file, setFile] = useState<File | null>(null);
-  const [result, setResult] = useState<{ added: number; updated: number; errors: Array<{ row: number; message: string }> } | null>(null);
+  const [sheets, setSheets] = useState<FoundSheet[] | null>(null);
+  const [off, setOff] = useState<string[]>([]);
+  const [full, setFull] = useState<string[]>([]);
+  const [results, setResults] = useState<Array<{ sheet: FoundSheet; result: Result }>>([]);
+  const [doing, setDoing] = useState('');
   const act = useAction();
-  const k = KINDS.find((x) => x.value === kind)!;
-  const sample = () => {
-    const url = URL.createObjectURL(new Blob([`${k.columns.join(',')}\n${k.sample.join(',')}\n`], { type: 'text/csv' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${k.value}-sample.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
+  const known = (sheets ?? []).filter((s) => s.kind && s.rows.length).sort((a, b) => KINDS.indexOf(a.kind!) - KINDS.indexOf(b.kind!));
+  const chosen = known.filter((s) => !off.includes(s.name));
+  const flip = (list: string[], name: string, on: boolean) => (on ? [...list, name] : list.filter((x) => x !== name));
   return (
     <Page title="Upload lists">
       <section className="card">
-        <Choice label="Which list?" value={kind} onChange={(v) => { setKind(v); setResult(null); setFile(null); }} options={KINDS.map(({ value, label }) => ({ value, label }))} />
-        <p>{k.help}</p>
-        <p className="muted">Columns: {k.columns.join(', ')}</p>
-        <button className="btn" onClick={sample}>Download sample file</button>
-        <Field label="Excel or CSV file"><input key={kind} type="file" accept=".xlsx,.csv" onChange={(e) => { setFile(e.target.files?.[0] ?? null); setResult(null); }} /></Field>
+        <Field label="Excel or CSV file" hint="Your own workbook works too. The app reads the headings and picks the sheets it can use."><input type="file" accept=".xlsx,.csv" onChange={(e) => { const f = e.target.files?.[0]; setSheets(null); setResults([]); setOff([]); setFull([]); if (f) void act.run(async () => setSheets(await readSheets(f))); }} /></Field>
         <Problem text={act.error} />
-        <button className="btn main" disabled={!file || act.busy} onClick={() => void act.run(async () => {
-          const rows = await readFile(file!);
-          if (rows.length === 0) throw new Error('The file has no rows under the headings');
-          if (rows.length > 5000) throw new Error('Upload at most 5,000 rows at a time');
-          setResult(await post(`/import/${kind}`, { rows }));
-        })}>{act.busy ? 'Uploading…' : 'Upload'}</button>
-        {result ? (
-          <div role="status">
-            <p><b>{result.added} added, {result.updated} updated{result.errors.length ? `, ${result.errors.length} not taken` : ''}.</b></p>
-            {result.errors.length ? <div className="scroll"><table className="data"><thead><tr><th>Row</th><th>Problem</th></tr></thead><tbody>{result.errors.slice(0, 200).map((e) => <tr key={e.row}><td>{e.row}</td><td>{e.message}</td></tr>)}</tbody></table></div> : null}
-          </div>
+        {act.busy && !sheets ? <p role="status">Reading the file…</p> : null}
+        {sheets && known.length === 0 ? <p className="notice">No sheet in this file has the headings of a list. Compare it with the sample files below.</p> : null}
+        {known.length ? (
+          <>
+            <div className="checks">
+              {known.map((s) => (
+                <div key={s.name}>
+                  <label className="check"><input type="checkbox" checked={!off.includes(s.name)} onChange={(e) => setOff(flip(off, s.name, !e.target.checked))} /><span>{s.kind!.label}<small>Sheet {s.name}, {s.rows.length} rows</small></span></label>
+                  {s.kind!.full && !off.includes(s.name) ? <label className="check inner"><input type="checkbox" checked={full.includes(s.name)} onChange={(e) => setFull(flip(full, s.name, e.target.checked))} /><span>{s.kind!.full}</span></label> : null}
+                </div>
+              ))}
+            </div>
+            {sheets!.length > known.length ? <p className="muted">Not used: {sheets!.filter((s) => !known.includes(s)).map((s) => s.name).join(', ')}</p> : null}
+            <button className="btn main" disabled={act.busy || chosen.length === 0} onClick={() => void act.run(async () => {
+              setResults([]);
+              const big = chosen.find((s) => s.rows.length > 5000);
+              if (big) throw new Error(`Sheet ${big.name} has more than 5,000 rows. Split it into two files.`);
+              for (const sheet of chosen) {
+                setDoing(sheet.kind!.label);
+                const result = await post<Result>(`/import/${sheet.kind!.value}`, { rows: sheet.rows, full: full.includes(sheet.name) });
+                setResults((r) => [...r, { sheet, result }]);
+              }
+            }).finally(() => setDoing(''))}>{act.busy ? `Uploading ${doing.toLowerCase()}…` : `Upload ${chosen.map((s) => s.kind!.label.toLowerCase()).join(', ')}`}</button>
+          </>
         ) : null}
+        <div role="status">
+          {results.map(({ sheet, result }) => (
+            <div key={sheet.name} className="upload-result">
+              <p><b>{sheet.kind!.label}: {result.added} added, {result.updated} updated{result.errors.length ? `, ${result.errors.length} not taken` : ''}.</b></p>
+              {result.notes.map((n) => <p className="muted" key={n}>{n}</p>)}
+              {result.errors.length ? <div className="scroll"><table className="data"><thead><tr><th>Row</th><th>Problem</th></tr></thead><tbody>{result.errors.slice(0, 200).map((e) => <tr key={e.row}><td>{e.row + sheet.headAt}</td><td>{e.message}</td></tr>)}</tbody></table></div> : null}
+            </div>
+          ))}
+        </div>
+      </section>
+      <section className="card">
+        <h2>Sample files</h2>
+        <p className="muted">Download, remove the example rows, fill in your own and upload. Keep the headings as they are.</p>
+        <div className="rows">{SAMPLES.map(([file, label, note]) => <a className="row" key={file} href={`/samples/${file}`} download><span><b>{label}</b><small>{note}</small></span><span className="right">Download</span></a>)}</div>
+      </section>
+      <section className="card">
+        <h2>What each list does</h2>
+        <dl>{KINDS.map((k) => [<dt key={k.value}>{k.label}</dt>, <dd key={`${k.value}-d`}>{k.help}</dd>])}</dl>
       </section>
     </Page>
   );
 }
 
+const LONG = ['companyAddress', 'companyBranches', 'bankDetails', 'quotationTerms', 'proformaTerms', 'bookingTerms', 'loanBanks', 'coatings'];
 const SETTINGS: Array<[string, Array<[string, string, string?]>]> = [
-  ['Printed on papers', [['companyName', 'Dealer name'], ['companyAddress', 'Address'], ['companyPhone', 'Phone'], ['companyGstin', 'GST number'], ['bankDetails', 'Bank details for payment'], ['quotationTerms', 'Terms'], ['quotationValidDays', 'Quotation is valid for (days)']]],
+  ['Printed on papers', [['companyName', 'Dealer name'], ['companyAddress', 'Address'], ['companyBranches', 'Other showrooms', 'One on each line'], ['companyPhone', 'Phone'], ['companyEmail', 'Email'], ['companyGstin', 'GST number'], ['companyPan', 'PAN'], ['companyState', 'State and code'], ['bankDetails', 'Bank details for payment'], ['quotationTerms', 'Quotation terms', 'One on each line'], ['proformaTerms', 'Proforma invoice terms', 'One on each line'], ['bookingTerms', 'Booking terms of sale', 'One on each line'], ['quotationValidDays', 'Quotation is valid for (days)']]],
+  ['Quotation form', [['loanBanks', 'Banks for loans through us', 'One on each line'], ['coatings', 'Coatings', 'Name: price, one on each line'], ['chargeTrc', 'Charge temporary registration (TRC) from the price list']]],
+  ['GST inside the car price', [['gstPercent', 'Normal cars (%)'], ['gstEvPercent', 'Electric cars (%)'], ['gstHighPercent', 'Large cars (%)'], ['gstHighModels', 'Large cars', 'Models at the higher rate, separate with commas']]],
   ['Booking', [['bookingDocuments', 'Papers needed for a booking', 'Separate with commas']]],
   ['Money rules', [['tcsEnabled', 'Add TCS'], ['tcsThreshold', 'TCS applies above (₹)'], ['tcsRatePercent', 'TCS rate (%)', 'Confirm the TCS rules with your CA'], ['panAbove', 'PAN is compulsory above (₹)'], ['cashLimit', 'Cash per booking must stay below (₹)'], ['cancellationCharge', 'Cancellation charge (₹)'], ['deliverOnBankOrder', "Deliver on the bank's delivery order, before the loan money arrives"]]],
   ['Reminders', [['firstContactMinutes', 'Meet a new customer within (minutes)'], ['stepReminderHours', 'A step is late after (hours)'], ['testDriveMinutes', 'Time kept for one test drive (minutes)'], ['customerCheckDays', 'Ask the customer about booking after (days)']]],
@@ -176,7 +231,7 @@ export function Settings() {
             {list.map(([k, label, hint]) => typeof data[k] === 'boolean' ? (
               <label className="check" key={k}><input type="checkbox" name={k} defaultChecked={data[k]} /> {label}</label>
             ) : (
-              <Field key={k} label={label} hint={hint}>{['bankDetails', 'quotationTerms', 'companyAddress'].includes(k) ? <textarea name={k} rows={3} maxLength={2000} defaultValue={String(data[k])} /> : <input name={k} type={typeof data[k] === 'number' ? 'number' : 'text'} step="any" min={0} required={typeof data[k] === 'number'} defaultValue={String(data[k])} />}</Field>
+              <Field key={k} label={label} hint={hint}>{LONG.includes(k) ? <textarea name={k} rows={4} maxLength={6000} defaultValue={String(data[k])} /> : <input name={k} type={typeof data[k] === 'number' ? 'number' : 'text'} step="any" min={0} required={typeof data[k] === 'number'} defaultValue={String(data[k])} />}</Field>
             ))}
           </section>
         ))}

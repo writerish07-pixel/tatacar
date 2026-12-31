@@ -102,7 +102,7 @@ describe('Showroom journey (e2e)', () => {
         { Model: CAR, Fuel: 'Petrol', Variant: 'XM', Year: 2026, 'Ex-Showroom': 'abc' },
       ],
     });
-    expect(prices).toEqual({ added: 1, updated: 0, errors: [{ row: 3, message: 'Ex-showroom price is not a number' }] });
+    expect(prices).toEqual({ added: 1, updated: 0, errors: [{ row: 3, message: 'Ex-showroom price is not a number' }], notes: [] });
     await ok('GM', 'post', '/import/accessories', { rows: [{ Name: `Mats ${RUN}`, Price: 2500 }, { Name: `Cover ${RUN}`, Price: 4000 }] });
     await ok('GM', 'patch', '/settings', { values: { cashLimit: 200000, panAbove: 500000, cancellationCharge: 3000, deliverOnBankOrder: false, bookingDocuments: 'PAN card, address proof' } });
   }, 30000);
@@ -472,6 +472,83 @@ describe('Showroom journey (e2e)', () => {
     // Leave the shared test database without extra people in turn.
     await prisma.user.updateMany({ where: { id: { in: [sm.id, tl.id, one.id, two.id] } }, data: { status: 'INACTIVE' } });
     delete tokens.TWO;
+  });
+
+  it('quotes before the colour is chosen, and asks for it at booking', async () => {
+    const lead = await newLead();
+    const q = await ok('SALES', 'post', `/leads/${lead.id}/quotations`, await quoteBody({ colour: 'Not decided' }));
+    expect(await refuse(400, 'SALES', 'post', '/bookings', { quotationId: q.id, purchaseMode: 'OWN_FUNDS' })).toContain('colour');
+    await refuse(400, 'SALES', 'post', '/bookings', { quotationId: q.id, purchaseMode: 'OWN_FUNDS', colour: 'Pink Dots' });
+    const b = await ok('SALES', 'post', '/bookings', { quotationId: q.id, purchaseMode: 'OWN_FUNDS', colour: 'race red' });
+    expect((await booking(b.id)).colour).toBe('Race Red');
+  });
+
+  it('reads the dealer\'s own sheets and quotes by their rules', async () => {
+    const car = `Safari ${RUN}`;
+    const row = {
+      YEAR: '2026.0', PPL: car, Fuel: 'Diesel', Variant: `Safari Smart ${RUN}`, ESP: 1500000, CONSUMER: 10000, EXCHANGE: 25000, 'ADDITIONAL EXCHANGE': 5000, 'EXCHANGE SCRAP': 35000, MSME: 7000, SOLER: 9000, GRID: 0,
+      RTO: 180000, 'BH RTO': 60000, 'Scrap RTO': 135000, TRC: 600, Insurance: 60000, RSA: 1, RTI: 4000, 'EW 1 Year': 12000, 'EW 2 Year': 20000, FastTag: 600, CA_Cap: 20000, TL_Cap: 0, AddDiscLim: 60000, DM: 75000, COD: 35000,
+    };
+    const up = await ok('GM', 'post', '/import/prices', { rows: [row, { ...row, Variant: `Test Smart ${RUN}` }, { ...row, PPL: CAR, Variant: 'Other', ESP: 900000 }, row] });
+    expect(up.errors).toEqual([{ row: 3, message: `Test Smart ${RUN} is written under ${car}. Correct the model` }]);
+    expect(up.notes[0]).toContain('written twice');
+    expect(await ok('GM', 'post', '/import/colours', { rows: [{ Variant: row.Variant.toUpperCase(), Color_Name: 'PRISTIN_WHTE' }, { Variant: row.Variant, Color_Name: 'Royale_Blue' }] })).toMatchObject({ updated: 1, errors: [] });
+    // Tata's stock sheet writes the model and the colour differently from the price list.
+    const vin = `${RUN}SHEET1`;
+    const sheet = { Manufacturing_YR: '2026', 'TM Invoice Date': '25-11-2026', 'Chasis No': vin, 'Engine No': `ENG${RUN}`, Model: 'Safari 2.0', Fuel: 'Diesel', 'Product Line': row.Variant, 'VC Color': 'PRISTIN_WHTE', Status: 'Available', 'Physical Status': 'In Transit' };
+    await ok('GM', 'post', '/import/stock', { rows: [sheet, { ...sheet, 'Chasis No': `${RUN}SHEET2`, Status: 'Allocated', 'Physical Status': 'Received - OK' }] });
+    expect(await prisma.inventoryUnit.findUniqueOrThrow({ where: { vin } })).toMatchObject({ model: car, colour: 'Pristine White', status: 'TRANSIT', engineNo: `ENG${RUN}` });
+    expect((await prisma.inventoryUnit.findUniqueOrThrow({ where: { vin: `${RUN}SHEET2` } })).status).toBe('BLOCKED');
+
+    const catalog = (await ok('SALES', 'get', '/catalog')).prices.find((p: { model: string }) => p.model === car);
+    expect(catalog.colours).toEqual(['Pristine White', 'Royale Blue']);
+    const lines = await ok('SALES', 'get', `/prices/${catalog.id}`);
+    expect(JSON.stringify([catalog, lines])).not.toMatch(/cap|75000|60000,"DM/i);
+    expect(lines.map((l: { code: string }) => l.code)).not.toContain('ADDON:RSA');
+    await refuse(403, 'RECEPTION', 'get', `/prices/${catalog.id}`);
+
+    const lead = await newLead();
+    const body = (chosenCodes: string[], over: object = {}) => ({ priceListId: catalog.id, colour: 'pristine white', chosenCodes, additionalDiscount: 0, accessoryIds: [], ...over });
+    const bad = async (codes: string[]) => refuse(400, 'SALES', 'post', '/quotations/preview', body(codes));
+    expect(await bad([])).toContain('type of registration');
+    expect(await bad(['RTO:NORMAL', 'RTO:BH'])).toContain('only one');
+    expect(await bad(['RTO:NORMAL', 'DISCOUNT:EXCHANGE', 'DISCOUNT:EXCHANGE SCRAP'])).toContain('only one');
+    expect(await bad(['RTO:NORMAL', 'DISCOUNT:MSME', 'DISCOUNT:SOLAR'])).toContain('only one');
+    expect(await bad(['RTO:NORMAL', 'DISCOUNT:ADDITIONAL EXCHANGE'])).toContain('only with');
+    expect(await bad(['RTO:NORMAL', 'ADDON:RTI'])).toContain('only with Insurance');
+    expect(await bad(['RTO:NORMAL', 'RTO:COD'])).toContain('only with');
+
+    const all = body(['DISCOUNT:CONSUMER', 'DISCOUNT:EXCHANGE', 'DISCOUNT:ADDITIONAL EXCHANGE', 'RTO:NORMAL', 'INSURANCE', 'ADDON:RTI', 'WARRANTY:2', 'COATING:TEFLON COATING'], { additionalDiscount: 15000, sss: 5000, finance: { by: 'SHOWROOM', bank: 'HDFC Bank', amount: 1000000, months: 60, rate: 9 } });
+    // 15,00,000 less 60,000 is 14,40,000; TCS 14,400; then 1,80,000 + 60,000 + 4,000 + 20,000 + 15,000 + 600.
+    expect(await ok('SALES', 'post', '/quotations/preview', all)).toMatchObject({ billingPrice: 1440000, tcs: 14400, total: 1734000, insuranceBy: 'DEALER', needsApproval: false });
+    expect((await ok('SALES', 'post', '/quotations/preview', { ...all, sss: 5001 })).needsApproval).toBe(true);
+    // The scrap certificate on a Safari comes out of the same money.
+    expect(await ok('SALES', 'post', '/quotations/preview', body(['RTO:SCRAP', 'RTO:COD'], { additionalDiscount: 1 }))).toMatchObject({ needsApproval: true, insuranceBy: 'CUSTOMER' });
+
+    const q = await ok('SALES', 'post', `/leads/${lead.id}/quotations`, { ...all, additionalDiscount: 55000 });
+    expect(q.status).toBe('PENDING_APPROVAL');
+    await ok('SALES', 'patch', `/leads/${lead.id}/details`, { pan: 'ABCDE1234F', city: 'Jaipur', guardian: 'Test Father', email: 'a@example.com' });
+    await refuse(400, 'SALES', 'patch', `/leads/${lead.id}/details`, { pan: 'wrong' });
+    await refuse(404, 'SALES2', 'patch', `/leads/${lead.id}/details`, { city: 'X' });
+    await ok('SALES', 'patch', `/leads/${lead.id}/details`, { city: '' });
+    const paper = await ok('SALES', 'get', `/quotations/${q.id}`);
+    expect(paper).toMatchObject({ finance: { bank: 'HDFC Bank', months: 60 }, choices: { sss: 5000 }, lead: { email: 'a@example.com', details: { pan: 'ABCDE1234F', guardian: 'Test Father' } } });
+    expect(paper.lead.details.city).toBeUndefined();
+    expect((await ok('RECEPTION', 'get', `/leads/${lead.id}`)).details).toEqual({ guardian: 'Test Father' });
+    for (const x of [paper, await ok('SALES', 'get', `/leads/${lead.id}`)]) expect(JSON.stringify(x)).not.toContain('"limits"');
+
+    // 60,000 in all: the team leader has no limit on this car, the sales manager has exactly that much.
+    const b = await ok('SALES', 'post', '/bookings', { quotationId: q.id, purchaseMode: 'LOAN', deliveryPlace: 'Vaishali Nagar', instructions: 'Ribbon' });
+    await papers({ id: b.id, leadId: lead.id });
+    expect(await tasksOf('PV', q.id)).toEqual(['APPROVE_QUOTE']);
+    expect(await tasksOf('GM', q.id)).toEqual([]);
+    await refuse(403, 'TL', 'post', `/quotations/${q.id}/decision`, { approve: true });
+    await ok('PV', 'post', `/quotations/${q.id}/decision`, { approve: true });
+    const saved = await booking(b.id, 'PDI');
+    // 40,000 more discount than above, and so 400 less TCS.
+    expect(saved).toMatchObject({ deliveryPlace: 'Vaishali Nagar', instructions: 'Ribbon', total: 1693600 });
+    expect(saved.lead.details.pan).toBeUndefined();
+    expect(JSON.stringify(await booking(b.id, 'SALES'))).not.toContain('"limits"');
   });
 
   it('guards staff changes', async () => {
