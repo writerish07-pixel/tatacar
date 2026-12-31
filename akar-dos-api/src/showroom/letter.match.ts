@@ -2,7 +2,7 @@ import { CODE, type Letter, type LetterRow, LOYALTIES } from './letter.reader';
 import type { PriceLine } from './pricing.engine';
 
 /** Finds the cars of the price list that each line of a scheme letter speaks of. */
-export interface Car { model: string; fuel: string; variant: string }
+export interface Car { model: string; fuel: string; variant: string; modelYear?: number }
 
 const TRIMS = 'smart|pure|creative|adventure|accomplished|fearless|empowered|x[emtz]a?';
 const first = (s: string) => s.toLowerCase().split(/[\s\d]/)[0];
@@ -17,13 +17,43 @@ export function traits(car: Car, all: Car[]): Traits {
   const xTrim = /^x[emtz]/.test(word);
   const newer = (s: string) => /\b\d\.0\b/.test(s.replace(/^[a-z]+/i, ' '));
   const family = all.filter((c) => first(c.model) === first(car.model) && (c.fuel === 'Electric') === (car.fuel === 'Electric'));
+  const model = first(car.model);
+  // 19.2 kWh is the Tiago EV medium-range pack. Whole numbers are 24, 25, 30, 35, 40, 63 and 75.
+  let battery = car.fuel === 'Electric' ? Number(/(?<![\d.])(19\.2|[1-9]\d)(?![\d.])/.exec(v)?.[1] ?? 0) : 0;
+  if (battery === 19.2) battery = 19;
+  // Sierra EV Pure and Pure S are only 63 kWh; Empowered A is only 75 kWh. Adventure and Empowered need the number.
+  if (car.fuel === 'Electric' && model === 'sierra' && !battery) {
+    if (word === 'pure') battery = 63;
+    else if (word === 'empowered' && /^A(?![A-Za-z])/.test(rest)) battery = 75;
+  }
+  // Outgoing Tiago EV: XE is only medium range, XZ+ is only long range. XT is sold as both.
+  if (car.fuel === 'Electric' && model === 'tiago' && !battery && !/\b(LR|MR)\b/i.test(v)) {
+    if (word === 'xe') battery = 19;
+    else if (word === 'xz') battery = 24;
+  }
+  // Punch EV: the 2026 car is 30 or 40 kWh and uses the same trim names as the outgoing car.
+  // Outgoing stock is named with 25, 35, MR or LR. A bare "Smart" is the old car only when the
+  // price list shows other old Punch EV cars and no 30 or 40 kWh car. Punch petrol: Smart arrived
+  // with the facelift; Creative left with it. Tiago petrol keeps XE/XT/XZ on the outgoing car.
+  const punchOldMark = (s: string) => /\b(25|35|MR|LR|outgoing)\b/i.test(s);
+  const punchNewMark = (s: string) => /\b(30|40)\b/.test(s) || newer(s);
+  const punchEvOld = () => {
+    if (battery === 30 || battery === 40 || punchNewMark(v)) return false;
+    // Cars made in 2025 are the outgoing Punch EV. The 2026 car arrived in February 2026.
+    if (car.modelYear !== undefined && car.modelYear <= 2025) return true;
+    if (battery === 25 || battery === 35 || punchOldMark(v)) return true;
+    // Smart of the old car had no long-range version, so the price list often leaves MR out.
+    return word === 'smart' && !family.some((c) => punchNewMark(c.variant)) && family.some((c) => punchOldMark(c.variant));
+  };
+  const old = car.fuel === 'Electric' && model === 'punch' ? punchEvOld()
+    : model === 'punch' && car.fuel !== 'Electric' && word === 'smart' ? false
+    : model === 'punch' && car.fuel !== 'Electric' && word === 'creative' ? true
+    : xTrim || (!newer(v) && family.some((c) => newer(c.variant)));
   return {
     base: xTrim ? word.slice(0, 2) : word, plus: Boolean(trim?.[2]),
     option: /^PS/.test(rest) ? 'ps' : /^S(?![a-z])/.test(rest) && !/^ST/.test(rest) ? 's' : '',
     auto: /AMT|DCA|AT(?![A-Z])/.test(v) || /^x[emtz]a$/.test(word), a: /^A(?![A-Za-z])/.test(rest), l: /(?:^|\s)L(?:\(O\))?(?![A-Za-z])/.test(rest), dk: /DK/.test(v), x: /(?:^|\s)X(?![A-Za-z])/.test(rest), camo: /camo/i.test(v),
-    battery: car.fuel === 'Electric' ? Number(/(?<![\d.])([1-9]\d)(?![\d.])/.exec(v)?.[1] ?? 0) : 0,
-    // Cars of before the facelift: Tiago XT, or a Punch without 2.0 where others have it.
-    old: xTrim || (!newer(v) && family.some((c) => newer(c.variant))),
+    battery, old,
   };
 }
 

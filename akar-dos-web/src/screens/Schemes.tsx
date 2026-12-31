@@ -126,7 +126,7 @@ export function SchemeLetterPage({ id }: { id: string }) {
   return (
     <Page title={`Schemes: ${kindName(data.kind)}`} back="#/schemes" action={<button className="btn" disabled={file.busy} onClick={open}>Download the letter</button>}>
       <Problem text={file.error} />
-      <p>{day(data.from)} to {day(data.to)}, cars made in {data.year}{data.region ? `, region ${data.region}` : ''}. {used ? <b>In use since {when(data.appliedAt)}, by {data.appliedByName}.</b> : data.status === 'OLD' ? 'An earlier letter. It is no longer used.' : <b>Not used yet. Check it, then press Use this letter.</b>}</p>
+      <p>{day(data.from)} to {day(data.to)}, cars made in {data.year}{data.kind === 'EV' ? ` and ${data.year - 1}` : ''}{data.region ? `, region ${data.region}` : ''}. {used ? <b>In use since {when(data.appliedAt)}, by {data.appliedByName}.</b> : data.status === 'OLD' ? 'An earlier letter. It is no longer used.' : <b>Not used yet. Check it, then press Use this letter.</b>}</p>
       <section className="card">
         <h2>What the app has read</h2>
         <p>{data.rows.length - wrong.length} of {data.rows.length} lines add up to the Max offer printed in the letter. {data.cars.length - without.length} of your {data.cars.length} cars get an offer.</p>
