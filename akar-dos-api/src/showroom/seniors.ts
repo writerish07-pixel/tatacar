@@ -18,14 +18,16 @@ export async function bosses(w: Work, lead: Pick<Lead, 'assignedToId' | 'vehicle
   return [line?.tl?.id ?? '', ...managers.map((m) => m.id)].filter(Boolean);
 }
 
-/** Extra discount each post may give on one car, from the price list. Empty: the person's own limit counts. */
+/** Extra discount each post may give on one car, from the price list. Used for people without a limit of their own in Staff. */
 export interface CarLimits { sales?: number | null; leader?: number | null; manager?: number | null }
 
 export function limitOf(person: Pick<User, 'role' | 'discountCap'>, limits: CarLimits | Prisma.JsonValue): number {
   if (isBoss(person)) return Infinity;
+  const own = Number(person.discountCap ?? 0);
+  if (own > 0) return own;
   const car = (limits ?? {}) as CarLimits;
   const forPost = person.role === 'SALES' ? car.sales : person.role === 'TL' ? car.leader : person.role === 'EV_MANAGER' || person.role === 'PV_MANAGER' ? car.manager : null;
-  return forPost ?? Number(person.discountCap ?? 0);
+  return forPost ?? 0;
 }
 
 /** The nearest person whose limit covers the discount; the GM if nobody's does. */

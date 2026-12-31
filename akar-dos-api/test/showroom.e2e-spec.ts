@@ -635,6 +635,22 @@ describe('Showroom journey (e2e)', () => {
     await prisma.priceListItem.updateMany({ where: { id: { in: others.map((o) => o.id) } }, data: { active: true } });
   });
 
+  it('uses the discount limit set in Staff before the one of the car', async () => {
+    const car = { Model: CAR, Fuel: 'Petrol', Variant: `Cap ${RUN}`, Year: 2026 };
+    await ok('GM', 'post', '/import/prices', { rows: [{ ...car, ESP: 700000, 'Sales Limit': 3000, Colours: 'White' }] });
+    const item = await prisma.priceListItem.findFirstOrThrow({ where: { variant: { equals: car.Variant, mode: 'insensitive' } } });
+    const asks = async (additionalDiscount: number) => (await ok('SALES', 'post', '/quotations/preview', await quoteBody({ priceListId: item.id, additionalDiscount }))).needsApproval;
+    await ok('GM', 'patch', `/users/${ids.SALES}`, { discountCap: 0 });
+    expect([await asks(3000), await asks(3001)]).toEqual([false, true]);
+    await ok('GM', 'patch', `/users/${ids.SALES}`, { discountCap: 8000 });
+    expect([await asks(8000), await asks(8001)]).toEqual([false, true]);
+    // An older staff file with 0 does not take the limit away.
+    const file = await ok('GM', 'post', '/import/staff', { rows: [{ 'Login ID': 'SALES_01', Name: 'Sales Consultant', Role: 'SALES', 'Discount Limit': 0 }] });
+    expect(file).toMatchObject({ updated: 1, errors: [] });
+    expect(await asks(8000)).toBe(false);
+    await ok('GM', 'patch', `/users/${ids.SALES}`, { discountCap: 0 });
+  });
+
   it('makes Excel files with dropdowns from the live lists', async () => {
     const file = await ok('GM', 'get', '/templates/stock');
     const wb = new Workbook();

@@ -248,7 +248,7 @@ export class CatalogService {
       { what: 'Without registration charges', list: 'Price list', items: without((codes, p) => p.vehicleType !== 'EV' && !codes.includes('RTO:NORMAL')) },
       { what: 'Without insurance', list: 'Price list', items: without((codes) => !codes.includes('INSURANCE')) },
       { what: 'Without any scheme', list: 'Price list', items: without((codes) => !codes.some((c) => c.startsWith('DISCOUNT:'))) },
-      { what: 'Without discount limits, so every extra discount needs approval', list: 'Price list', items: without((_, p) => p.salesCap === null && p.leaderCap === null && p.managerCap === null) },
+      { what: 'Without discount limits, so only people with a limit in Staff may give extra discount without approval', list: 'Price list', items: without((_, p) => p.salesCap === null && p.leaderCap === null && p.managerCap === null) },
       { what: 'Without any colour', list: 'Price list, sheet Colours', items: without((_, p) => p.colours.length === 0 && !inStock.has(carKey(p))) },
       { what: 'Jobs with nobody', list: 'Staff', items: jobs.filter(([, roles]) => !staff.some((s) => roles.includes(s.role))).map(([job]) => job) },
       { what: 'Team leaders and salespeople without a senior', list: 'Staff', items: staff.filter((s) => (s.role === 'TL' && !s.managerId) || (s.role === 'SALES' && !s.teamLeaderId && !s.managerId)).map((s) => s.name) },
@@ -566,7 +566,8 @@ export class CatalogService {
       role,
       ...(type || !existing ? { vehicleType: (type === 'EV' ? 'EV' : type === 'PV' || type === 'ICE' ? 'PV' : 'ALL') as VehicleType } : {}),
       ...place,
-      ...(cap ? { discountCap: r.number('Discount limit', 'discountlimit', 'discountcap') } : {}),
+      // 0 does not take away a limit set in the Staff screen since the file was made.
+      ...(cap && (!existing || r.number('Discount limit', 'discountlimit', 'discountcap') > 0) ? { discountCap: r.number('Discount limit', 'discountlimit', 'discountcap') } : {}),
     };
     if (existing) {
       if (existing.role === 'OWNER' && actor.role !== 'OWNER') throw new RowError('Only the owner can change an owner');

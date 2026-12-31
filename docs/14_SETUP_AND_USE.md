@@ -50,14 +50,14 @@
    - **Replace** also removes what is not in the file. Allotted cars, demo cars, staff, enquiries and dealer details are never removed. If a row has a problem, nothing is removed.
 
    Several files can be chosen together. Rows with problems are listed; the rest go in. **Missing data** on the same screen lists what still has to be filled in: cars without a price, scheme, limit or colour, jobs with nobody, people without a senior and empty dealer details.
-4. **Discount limits:** `Sales Limit`, `TL Limit` and `Manager Limit` in the price list set the most each post may give on each car (`CA_Cap`, `TL_Cap` and `AddDiscLim` in the old sheet). A car with no limit uses the limit in the person's **Staff** record, which starts at 0: always ask.
+4. **Discount limits:** write the most each person may give in **Staff**, in the box beside the name, then press Save. That limit counts on every car. For people without one, `Sales Limit`, `TL Limit` and `Manager Limit` in the price list set the most each post may give on each car (`CA_Cap`, `TL_Cap` and `AddDiscLim` in the old sheet). If the car has none either, every extra discount needs approval. An upload never takes away a limit set in Staff. The Staff screen is in the order GM, sales manager, team leader, salespeople; the other departments come after them.
 5. On each phone, open the address in Chrome and choose **Add to Home screen**.
 
 ### Rules of a quotation
 
 - Price after discount = ex-showroom, less schemes, additional discount and SSS. TCS is 1% of that when it is above ₹10 lakh.
 - Only one of each: exchange or scrap, corporate offer, loyalty, registration type, warranty, coating. An additional exchange bonus needs its exchange offer. Add-ons need our insurance.
-- Additional discount and SSS together are compared with the limit. The scrap certificate (Safari, Harrier) and the corporate offer (EV) lower that limit. The app never sends the limits or the dealer margin to a phone.
+- Additional discount and SSS together are compared with the limit. The scrap certificate (Safari, Harrier) and the corporate offer (EV) lower a limit from the price list, not one from Staff. The app never sends the limits or the dealer margin to a phone.
 - TRC is charged only if switched on in Settings.
 - The dashboard has **New quotation** for everyone who sells, the owner included. The owner and GM choose who looks after the customer: **Me** (no salesperson is told) or a salesperson. After a trial, mark the enquiry lost with the reason Test.
 - **Records:** the owner's and GM's dashboard shows the latest quotations of everyone. **Quotations**, tab **All records**, has every version, also of booked and lost customers.
