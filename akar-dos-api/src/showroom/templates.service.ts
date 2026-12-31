@@ -205,7 +205,7 @@ export class TemplatesService {
       ['CORPORATE TOP 10, TOP 20, MSME, SOLAR', 'Only one of the four can be given.'],
       ['RTO, BH RTO, Scrap RTO', 'The salesperson chooses one. COD is the scrap certificate when we arrange it.'],
       ['RSA to Battery Protection', 'Insurance add-ons. They can be chosen only with our insurance.'],
-      ['Sales, TL and Manager Limit', "The most each post may give as Additional discount and SSS together. If empty, the limit in the person's own login is used."],
+      ['Sales, TL and Manager Limit', "The most each post may give as Additional discount and SSS together. A limit written for the person in Staff counts instead."],
       ['Own scheme or charge', 'Add a column named "Discount: Festival", "Charge: Handling" or "Optional: Dash cam".'],
     ]);
     return 'price-list';
@@ -266,6 +266,7 @@ export class TemplatesService {
     book.notes([
       ['Only these are typed', 'Login ID, name, discount limit and first password. The rest is chosen.'],
       ['Reports To', 'The list shows every Login ID in the first column. Write seniors first: GM, sales managers, team leaders, salespeople.'],
+      ['Discount Limit', 'The most this person may give on any car without approval. Empty or 0 keeps the limit in the app; take a limit away in the Staff screen.'],
       ['People in this file', 'Everyone with a login now, except the owner. Leave their password empty to keep it.'],
       ['Password', 'Needed only for new people. Give each a different one, and delete the file after the upload.'],
     ]);

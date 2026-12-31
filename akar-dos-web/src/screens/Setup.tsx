@@ -35,24 +35,65 @@ function JobFields({ people, person, roles }: { people: Person[]; person: Person
   );
 }
 
+const SELL_ORDER: Role[] = ['GM', ...SM, 'TL', 'SALES'];
+interface Placed { person: Person; depth: number; under: number }
+/** GM, then each sales manager, each team leader and their salespeople. Someone without a senior starts a branch of their own. */
+function branches(people: Person[]): Placed[][] {
+  const sellers = people.filter((x) => SELL_ORDER.includes(x.role)).sort((a, b) => SELL_ORDER.indexOf(a.role) - SELL_ORDER.indexOf(b.role) || a.name.localeCompare(b.name));
+  const seniorOf = (x: Person) => sellers.find((s) => s.id === (x.teamLeaderId ?? x.managerId) && SELL_ORDER.indexOf(s.role) < SELL_ORDER.indexOf(x.role));
+  const branch = (x: Person, depth: number): Placed[] => {
+    const team = sellers.filter((s) => seniorOf(s)?.id === x.id).flatMap((s) => branch(s, depth + 1));
+    return [{ person: x, depth, under: team.length }, ...team];
+  };
+  return sellers.filter((x) => !seniorOf(x)).map((x) => branch(x, 0));
+}
+
 export function Staff() {
   const me = useUser();
   const { data, error, reload } = useLoad<Person[]>('/users?pageSize=100&sortOrder=asc');
   const [edit, setEdit] = useState<Person | 'new' | null>(null);
+  const [limits, setLimits] = useState<Record<string, string>>({});
+  const save = useAction();
   if (!data) return <Page title="Staff"><Loader error={error} onRetry={reload} /></Page>;
   const p = edit === 'new' ? null : edit;
-  const senior = (x: Person) => data.find((s) => s.id === (x.teamLeaderId ?? x.managerId));
+  const active = data.filter((x) => x.status === 'ACTIVE');
+  const others = active.filter((x) => !SELL_ORDER.includes(x.role)).sort((a, b) => ROLES.indexOf(a.role) - ROLES.indexOf(b.role) || a.name.localeCompare(b.name));
+  const off = data.filter((x) => x.status !== 'ACTIVE');
+  const now = (x: Person) => String(Number(x.discountCap ?? 0) || '');
+  const changed = active.filter((x) => limits[x.id] !== undefined && (limits[x.id] || '0') !== (now(x) || '0'));
+  const row = ({ person: x, depth, under }: Placed) => (
+    <div className={`row person at${depth} ${under ? 'lead' : ''}`} key={x.id}>
+      <button className="who" onClick={() => setEdit(x)}><b>{x.name}</b><small>{roleName(x.role)}{under ? `, ${under} ${under === 1 ? 'person' : 'people'}` : ''}. {x.salesTeamId}</small></button>
+      {x.status !== 'ACTIVE' ? <Tag value={x.status} /> : x.role === 'GM' ? <small className="right">No limit</small> : SELL_ORDER.includes(x.role) ? (
+        <label className="cap"><small>Discount allowed ₹</small><input type="number" inputMode="numeric" min={0} max={10000000} placeholder="0" aria-label={`Discount allowed for ${x.name}`} value={limits[x.id] ?? now(x)} onChange={(e) => setLimits({ ...limits, [x.id]: e.target.value })} /></label>
+      ) : null}
+    </div>
+  );
+  const flat = (list: Person[]) => <div className="rows">{list.map((person) => row({ person, depth: 0, under: 0 }))}</div>;
   return (
     <Page title="Staff" action={<button className="btn main" onClick={() => setEdit('new')}>Add person</button>}>
-      <p className="muted">Give every person their own login, so the record shows who did what.</p>
-      <div className="rows">
-        {data.map((x) => (
-          <button className="row" key={x.id} onClick={() => setEdit(x)}>
-            <span><b>{x.name}</b><small>{x.salesTeamId}, {roleName(x.role)}{senior(x) ? `, reports to ${senior(x)!.name}` : ''}</small></span>
-            <span className="right">{x.status !== 'ACTIVE' ? <Tag value={x.status} /> : null}{['TL', 'SALES', 'EV_MANAGER', 'PV_MANAGER'].includes(x.role) ? <small>Extra discount up to ₹{Number(x.discountCap ?? 0).toLocaleString('en-IN')}</small> : null}</span>
-          </button>
-        ))}
-      </div>
+      <p className="muted">Press a name to change the person. Discount allowed is the most they may give on a car without approval. At 0, the limit in the price list counts; if the car has none, they always ask.</p>
+      {active.some((x) => x.role === 'GM') && active.some((x) => SM.includes(x.role)) ? null : <p className="notice">Add {[!active.some((x) => x.role === 'GM') && 'the General Manager', !active.some((x) => SM.includes(x.role)) && 'the sales managers'].filter(Boolean).join(' and ')} with Add person. Then press each team leader's name and choose who is above them.</p>}
+      <h2 className="group">Sales team <span>{active.filter((x) => SELL_ORDER.includes(x.role)).length}</span></h2>
+      {branches(active).map((b) => <div className="rows branch" key={b[0].person.id}>{b.map(row)}</div>)}
+      {others.length ? <><h2 className="group">Owner and other departments <span>{others.length}</span></h2>{flat(others)}</> : null}
+      {off.length ? <><h2 className="group">Switched off <span>{off.length}</span></h2>{flat(off)}</> : null}
+      {changed.length || save.error ? (
+        <div className="savebar">
+          <Problem text={save.error} />
+          <button className="btn" disabled={save.busy} onClick={() => setLimits({})}>Undo</button>
+          <button className="btn main" disabled={save.busy || !changed.length} onClick={() => void save.run(async () => {
+            try {
+              for (const x of changed) {
+                const amount = Number(limits[x.id] || 0);
+                if (!Number.isFinite(amount) || amount < 0 || amount > 10000000) throw new Error(`Write a correct amount for ${x.name}`);
+                await patch(`/users/${x.id}`, { discountCap: amount });
+              }
+              setLimits({});
+            } finally { reload(); }
+          })}>{save.busy ? 'Saving…' : `Save ${changed.length} discount ${changed.length === 1 ? 'limit' : 'limits'}`}</button>
+        </div>
+      ) : null}
       {edit ? (
         <Sheet key={p?.id ?? 'new'} title={p ? p.name : 'Add person'} onClose={() => setEdit(null)}>
           <ActionForm label="Save" submit={async (f) => {
@@ -66,7 +107,7 @@ export function Staff() {
             {!p ? <Field label="Login ID" hint="Letters, digits and _ only, like RAVI_01"><input name="login" required pattern="[A-Za-z0-9_]{3,64}" /></Field> : null}
             <JobFields people={data} person={p} roles={ROLES.filter((r) => r !== 'OWNER' || me.role === 'OWNER' || p?.role === 'OWNER')} />
             <Field label="Sells"><select name="type" defaultValue={p?.vehicleType ?? 'ALL'}><option value="ALL">EV and PV</option><option value="EV">EV</option><option value="PV">PV</option></select></Field>
-            <Field label="Extra discount limit (₹)" hint="Used for cars whose price list has no limits. 0 means always ask."><input name="cap" type="number" min={0} defaultValue={Number(p?.discountCap ?? 0)} /></Field>
+            <Field label="Extra discount limit (₹)" hint="The most this person may give on any car without approval. At 0, the limit in the price list counts."><input name="cap" type="number" min={0} defaultValue={Number(p?.discountCap ?? 0)} /></Field>
             <Field label={p ? 'New password' : 'First password'} hint={p ? 'Leave empty to keep the old one' : 'At least 8 characters'}><input name="password" type="text" autoComplete="off" minLength={8} maxLength={72} required={!p} /></Field>
             {p ? <Field label="Login"><select name="status" defaultValue={p.status}><option value="ACTIVE">Working</option><option value="INACTIVE">Switched off</option></select></Field> : null}
           </ActionForm>
