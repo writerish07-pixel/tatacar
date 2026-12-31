@@ -18,7 +18,11 @@ function tidy(lines: Line[], codes: string[]): string[] {
   if (rto.length && !rto.some((l) => left.includes(l.code))) left = [...left, rto[0].code];
   return left.filter((c) => { const needs = lines.find((l) => l.code === c)!.needs; return !needs || needs.some((n) => left.includes(n)); });
 }
-const startWith = (lines: Line[]) => tidy(lines, lines.filter((l) => l.group === 'INSURANCE').map((l) => l.code));
+const startWith = (lines: Line[]) => tidy(lines, [
+  ...lines.filter((l) => l.group === 'INSURANCE').map((l) => l.code),
+  // Cash offers of the letter apply to every retail of that car. Exchange, loyalty and corporate stay optional.
+  ...lines.filter((l) => l.code === 'DISCOUNT:CONSUMER' || l.code === 'DISCOUNT:INTERVENTION').map((l) => l.code),
+]);
 const digits = (s: string) => s.replace(/[^\d.]/g, '');
 
 export function QuoteBuilder({ leadId, from }: { leadId: string; from?: string }) {

@@ -56,6 +56,53 @@ describe('Scheme letter', () => {
     expect(wanted('Zeta', 'Zeta Petrol Signature (without L & DK)', false).unknown).toEqual(['Signature']);
   });
 
+  it('tells outgoing Punch EV and Sierra EV batteries apart from the 2026 cars', () => {
+    const punch = [
+      { model: 'Punch', fuel: 'Electric', variant: 'Adventure LR' },
+      { model: 'Punch', fuel: 'Electric', variant: 'Smart' },
+      { model: 'Punch', fuel: 'Electric', variant: 'Empowered 35' },
+      { model: 'Punch', fuel: 'Electric', variant: 'Smart 30' },
+      { model: 'Punch', fuel: 'Electric', variant: 'Adventure 40' },
+      { model: 'Punch', fuel: 'Electric', variant: 'Adventure', modelYear: 2026 },
+      { model: 'Punch', fuel: 'Electric', variant: 'Empowered', modelYear: 2025 },
+    ];
+    const long = wanted('Punch EV Outgoing', 'All LR', true);
+    const smart = wanted('Punch EV Outgoing', 'Smart Variants', true);
+    const medium = wanted('Punch EV Outgoing', 'All MR (Except Smart & Smart+)', true);
+    // Bare 2026 "Adventure" is the current car. A 2025 Empowered is outgoing stock.
+    expect(punch.map((c) => closeness(c.variant.startsWith('Smart') ? smart : c.variant === 'Empowered' ? medium : long, c, punch) >= 0)).toEqual([true, false, true, false, false, false, false]);
+    const outgoingOnly = punch.filter((c) => !/\b(30|40)\b/.test(c.variant) && c.modelYear !== 2026 && c.variant !== 'Empowered');
+    expect(closeness(smart, outgoingOnly[1], outgoingOnly) >= 0).toBe(true);
+    const outgoingOffer = wanted('Punch EV Outgoing', 'Punch EV Outgoing', true);
+    expect(closeness(outgoingOffer, punch[6], punch) >= 0).toBe(true);
+    expect(closeness(outgoingOffer, punch[5], punch) >= 0).toBe(false);
+    const sierra = [
+      { model: 'Sierra', fuel: 'Electric', variant: 'Pure' },
+      { model: 'Sierra', fuel: 'Electric', variant: 'Pure S' },
+      { model: 'Sierra', fuel: 'Electric', variant: 'Empowered A' },
+      { model: 'Sierra', fuel: 'Electric', variant: 'Adventure 75' },
+      { model: 'Sierra', fuel: 'Electric', variant: 'Adventure' },
+    ];
+    expect(sierra.map((c) => closeness(wanted('Sierra EV', 'Sierra EV 63', true), c, sierra) >= 0)).toEqual([true, true, false, false, false]);
+    expect(sierra.map((c) => closeness(wanted('Sierra EV', 'Sierra EV 75', true), c, sierra) >= 0)).toEqual([false, false, true, true, false]);
+    const tiago = [
+      { model: 'Tiago', fuel: 'Electric', variant: 'XE' },
+      { model: 'Tiago', fuel: 'Electric', variant: 'XT' },
+      { model: 'Tiago', fuel: 'Electric', variant: 'XT MR' },
+      { model: 'Tiago', fuel: 'Electric', variant: 'XZ+ Tech Lux' },
+      { model: 'Tiago', fuel: 'Electric', variant: 'Smart 19.2' },
+    ];
+    expect(tiago.map((c) => closeness(wanted('Tiago EV Outgoing', 'Tiago EV MR All', true), c, tiago) >= 0)).toEqual([true, false, true, false, false]);
+    expect(tiago.map((c) => closeness(wanted('Tiago EV Outgoing', 'Tiago EV LR XZ+ All', true), c, tiago) >= 0)).toEqual([false, false, false, true, false]);
+    const ice = [
+      { model: 'Punch', fuel: 'Petrol', variant: 'Smart' },
+      { model: 'Punch', fuel: 'Petrol', variant: 'Creative+' },
+      { model: 'Punch', fuel: 'Petrol', variant: 'Punch 2.0 Pure' },
+      { model: 'Punch', fuel: 'Petrol', variant: 'Pure' },
+    ];
+    expect(ice.map((c) => closeness(wanted('Punch Outgoing', 'Punch Outgoing', false), c, ice) >= 0)).toEqual([false, true, false, true]);
+  });
+
   it('gives lines a quotation can use', () => {
     const lines = schemeLines(letter, letter.rows[1], car('Zeta Pure + S 1.2'), []);
     const quote = (...codes: string[]) => () => calculateQuote({ exShowroom: 100000, lines, chosenCodes: codes.map((c) => `DISCOUNT:${c}`), additionalDiscount: 0, accessories: [], tcs: { enabled: false, threshold: 0, ratePercent: 0 } }).total;

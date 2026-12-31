@@ -18,7 +18,9 @@ export const today = (now = Date.now()): string => new Date(now + 5.5 * 3600000)
 export const running = (lines: PriceLine[], on = today()): PriceLine[] => lines.filter((l) => !l.until || l.until >= on);
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 const dayName = (d: string) => new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
-const carKey = (c: { model: string; fuel: string; variant: string }) => `${c.model}|${c.fuel}|${variantKey(c.variant)}`.toLowerCase();
+const carKey = (c: { model: string; fuel: string; variant: string; modelYear: number }) => `${c.model}|${c.fuel}|${variantKey(c.variant)}|${c.modelYear}`.toLowerCase();
+/** Letters saved before the year was part of the key. */
+const oldCarKey = (c: { model: string; fuel: string; variant: string }) => `${c.model}|${c.fuel}|${variantKey(c.variant)}`.toLowerCase();
 const linesOf = (p: { lines: Prisma.JsonValue }) => p.lines as unknown as PriceLine[];
 const OURS = new Set<string>(Object.values(CODE));
 /** Schemes that come from a letter, this one or an earlier one. */
@@ -93,13 +95,16 @@ export class SchemesService {
   private async place(tx: Prisma.TransactionClient, row: Omit<SchemeLetter, 'content'>, more: Picks = {}): Promise<{ letter: Letter; cars: Placed[]; otherYears: number }> {
     const letter = row.read as unknown as Letter;
     const all = await tx.priceListItem.findMany({ where: { active: true, fuel: row.kind === 'EV' ? 'Electric' : { not: 'Electric' } }, orderBy: [{ model: 'asc' }, { fuel: 'asc' }, { exShowroom: 'asc' }] });
-    const items = all.filter((p) => p.modelYear === letter.year);
+    // Consumer tables are MY26. EV corporate, solar and SSS tables also name manufacturing year 2025.
+    const items = all.filter((p) => p.modelYear === letter.year || (row.kind === 'EV' && p.modelYear === letter.year - 1));
     const picks: Picks = { ...(row.picks as Picks), ...more };
-    const found = assign(letter.rows, items, row.kind === 'EV');
-    const cars = items.map((item, i) => {
-      const pick = picks[carKey(item)];
+    const found = assign(letter.rows, items.filter((p) => p.modelYear === letter.year), row.kind === 'EV');
+    const consumer = new Map(items.filter((p) => p.modelYear === letter.year).map((item, i) => [item.id, found[i]]));
+    const cars = items.map((item) => {
+      const pick = picks[carKey(item)] ?? picks[oldCarKey(item)];
       const picked = pick !== undefined && (pick === '' || letter.rows.some((r) => r.key === pick && r.addsUp));
-      return { item, key: picked ? pick : (found[i].row?.key ?? ''), doubt: !picked && found[i].doubt, picked };
+      const hit = consumer.get(item.id);
+      return { item, key: picked ? pick : (hit?.row?.key ?? ''), doubt: !picked && Boolean(hit?.doubt), picked };
     });
     return { letter, cars, otherYears: all.length - items.length };
   }
