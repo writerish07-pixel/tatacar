@@ -45,7 +45,7 @@ export function AccessoryPicker({ items, value, onChange }: { items: Array<{ id:
 }
 
 export interface QuoteRow { id: string; number: number; version: number; model: string; fuel: string; variant: string; colour: string; total: string; status: string; validUntil: string; createdAt: string; createdByName: string; lead: { id: string; name: string; mobile: string; stage: string; assignedTo: { name: string } } }
-const standing = (x: QuoteRow) => (x.lead.stage === 'LOST' ? 'Customer lost' : x.status === 'SUPERSEDED' ? 'Older version' : ['BOOKED', 'DELIVERED'].includes(x.lead.stage) ? words(x.lead.stage) : x.status === 'PENDING_APPROVAL' ? 'Discount needs approval' : x.status === 'APPROVED' ? 'Ready to book' : words(x.status));
+const standing = (x: QuoteRow) => (x.lead.stage === 'LOST' ? 'Customer lost' : x.status === 'SUPERSEDED' ? 'Older version' : ['BOOKED', 'DELIVERED'].includes(x.lead.stage) ? words(x.lead.stage) : x.colour === NO_COLOUR ? 'Colour not decided' : x.status === 'PENDING_APPROVAL' ? 'Discount needs approval' : x.status === 'APPROVED' ? 'Ready to book' : words(x.status));
 export function QuoteRows({ rows }: { rows: QuoteRow[] }) {
   return (
     <div className="rows">
@@ -67,8 +67,8 @@ export function Quotations({ start = 'open' }: { start?: string }) {
   return (
     <Page title="Quotations" action={<a className="btn main" href="#/leads/new/quote">New quotation</a>}>
       <input className="search" type="search" inputMode="tel" placeholder="Customer mobile or name" aria-label="Search quotations by mobile or name" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
-      <Tabs value={view} onChange={(v) => { setView(v); setPage(1); }} tabs={[['open', 'Open'], ['today', 'Made today'], ['all', 'All records']]} />
-      {!data ? <Loader error={error} onRetry={reload} /> : data.length === 0 ? <Empty>{q ? 'No saved quotation for this customer.' : view === 'today' ? 'No quotation made today.' : 'No saved quotations. Press New quotation to make the first one.'}</Empty> : <QuoteRows rows={data} />}
+      <Tabs value={view} onChange={(v) => { setView(v); setPage(1); }} tabs={[['open', 'Open'], ['incomplete', 'Incomplete'], ['today', 'Made today'], ['all', 'All records']]} />
+      {!data ? <Loader error={error} onRetry={reload} /> : data.length === 0 ? <Empty>{q ? 'No saved quotation for this customer.' : view === 'today' ? 'No quotation made today.' : view === 'incomplete' ? 'No quotation is waiting for a colour.' : 'No saved quotations. Press New quotation to make the first one.'}</Empty> : <QuoteRows rows={data} />}
       <Pager page={page} meta={meta} onPage={setPage} />
     </Page>
   );

@@ -42,7 +42,8 @@ export class AuthService {
   ) {}
 
   async login(salesTeamId: string, password: string, meta: RequestMeta): Promise<AuthResult> {
-    const user = await this.prisma.user.findUnique({ where: { salesTeamId } });
+    const loginId = salesTeamId.trim().toUpperCase();
+    const user = await this.prisma.user.findFirst({ where: { salesTeamId: { equals: loginId, mode: 'insensitive' } } });
     // Uniform failure to avoid account enumeration.
     if (!user || user.status !== 'ACTIVE' || !(await this.passwords.compare(password, user.passwordHash))) {
       throw new UnauthorizedException('Invalid credentials');
