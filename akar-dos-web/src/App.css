@@ -20,7 +20,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .preview { display: block; max-width: 100%; max-height: 220px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 12px; } .preview.full { max-height: 70vh; margin: 0 auto; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 18px; }
 .tiles a { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; text-decoration: none; color: var(--ink); } .tiles a:hover { border-color: var(--main); }
-.tiles b { display: block; font-size: 1.7rem; line-height: 1.15; font-variant-numeric: tabular-nums; } .tiles span { font-size: 0.9rem; color: var(--muted); }
+.tiles b { display: block; font-size: 1.7rem; line-height: 1.15; font-variant-numeric: tabular-nums; } .tiles span { font-size: 0.9rem; color: var(--muted); } .tiles small, .pipeline small, .stats.cards small { display: block; color: var(--muted); font-weight: 500; margin-top: 4px; }
+.pipeline { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(148px, 1fr); gap: 8px; overflow-x: auto; margin-bottom: 16px; padding-bottom: 4px; }
+.pipeline a { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; text-decoration: none; color: var(--ink); min-height: 118px; }
+.pipeline a:hover { border-color: var(--main); } .pipeline b { display: block; font-size: 1.7rem; line-height: 1.15; font-variant-numeric: tabular-nums; } .pipeline span { font-weight: 600; }
 details.more-fields { margin-bottom: 16px; } details.more-fields summary { cursor: pointer; font-weight: 600; color: var(--main); padding: 10px 0; }
 
 /* Shell */

@@ -61,6 +61,7 @@ export class ShowroomController {
   @Patch('settings') @Roles(...BOSS) setSettings(@CurrentUser() u: User, @Body() d: D.SettingsDto) { return this.settings.update(u.id, d.values); }
 
   @Get('dashboard') dashboard(@CurrentUser() u: User) { return this.control.dashboard(u); }
+  @Get('dashboard/pipeline') @Roles(...SALES_SIDE) pipeline(@CurrentUser() u: User) { return this.control.pipeline(u); }
 
   // Customer papers
   @Post('leads/:id/documents') @Roles(...SALES_SIDE) @OneFile() addDocument(@CurrentUser() u: User, @Id() id: string, @Body() d: D.DocumentDto, @UploadedFile() file?: UploadedDoc) { return this.documents.upload(u, id, d.kind, file); }

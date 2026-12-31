@@ -18,7 +18,7 @@ export function Bookings({ start = 'active' }: { start?: string }) {
   return (
     <Page title="Bookings">
       <input className="search" type="search" placeholder="Name, mobile, chassis or booking number" aria-label="Search bookings" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
-      <Tabs value={view} onChange={(v) => { setView(v); setPage(1); }} tabs={[['active', 'Running'], ['waiting', 'Waiting for car'], ['delivered', 'Delivered'], ['cancelled', 'Cancelled']]} />
+      <Tabs value={view} onChange={(v) => { setView(v); setPage(1); }} tabs={[['active', 'Running'], ['sales', 'Papers or payment'], ['waiting', 'Waiting for car'], ['delivered', 'Delivered'], ['cancelled', 'Cancelled']]} />
       {!data ? <Loader error={error} onRetry={reload} /> : data.length === 0 ? <Empty>No bookings here.</Empty> : (
         <div className="rows">
           {data.map((b) => (

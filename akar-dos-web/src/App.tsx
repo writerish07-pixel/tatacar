@@ -10,6 +10,7 @@ import { QuotationPage, Quotations, QuoteRows, type QuoteRow } from './screens/Q
 import { QuoteBuilder } from './screens/QuoteForm';
 import { SchemeCard, SchemeLetterPage, Schemes } from './screens/Schemes';
 import { Imports, Settings, Staff } from './screens/Setup';
+import { Pipeline } from './screens/Pipeline';
 import { Drives, Stock } from './screens/Yard';
 
 const BOSS: Role[] = ['OWNER', 'GM'];
@@ -187,7 +188,8 @@ function Today() {
       {['SALES', 'RECEPTION', 'TL', 'GM', 'OWNER'].includes(user.role) ? <a className={SALES.includes(user.role) ? 'btn' : 'btn main'} href="#/leads/new">New enquiry</a> : null}
       {SALES.includes(user.role) ? <a className="btn main" href="#/leads/new/quote">New quotation</a> : null}
     </div>}>
-      {tiles?.length ? <div className="tiles">{tiles.map((t) => <a key={t.label} href={t.to}><b>{t.count}</b><span>{t.label}</span></a>)}</div> : null}
+      {SALES.includes(user.role) ? <Pipeline team={user.role !== 'SALES'} /> : null}
+      {tiles?.length && (!SALES.includes(user.role) || BOSS.includes(user.role)) ? <div className="tiles">{tiles.map((t) => <a key={t.label} href={t.to}><b>{t.count}</b><span>{t.label}</span></a>)}</div> : null}
       {none ? <Empty>Nothing is waiting for you. New work appears here by itself.</Empty> : null}
       {list('Late', late, 'late')}
       {list('Waiting for you', open, 'due')}

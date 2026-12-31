@@ -41,6 +41,15 @@ export class LeadsService {
     else if (query.view === 'today') and.push({ createdAt: { gte: startOfToday() } });
     else if (query.view === 'lost') and.push({ stage: 'LOST' });
     else if (query.view === 'won') and.push({ stage: { in: ['BOOKED', 'DELIVERED'] } });
+    else if (query.view === 'first') and.push(open, { firstContactAt: null });
+    else if (query.view === 'new') and.push({ stage: 'NEW' });
+    else if (query.view === 'contacted') and.push({ stage: 'CONTACTED' });
+    else if (query.view === 'driven') and.push({ stage: 'TEST_DRIVEN' });
+    else if (query.view === 'quoted') and.push({ stage: 'QUOTED' });
+    else if (query.view === 'booked') and.push({ stage: 'BOOKED' });
+    else if (query.view === 'delivered') and.push({ stage: 'DELIVERED' });
+    else if (query.view === 'exchange') and.push(open, { oldCar: { not: null } });
+    else if (query.view === 'loan') and.push({ purchaseMode: 'LOAN', stage: { not: 'LOST' } });
     else if (query.view !== 'all' && !q) and.push(open);
     const where = { AND: and };
     const [rows, total] = await this.prisma.$transaction([

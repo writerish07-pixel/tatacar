@@ -113,6 +113,23 @@ describe('Showroom journey (e2e)', () => {
     await app.close();
   });
 
+  it('shows each salesperson the customers on their own pipeline', async () => {
+    const lead = await newLead();
+    const pipe = await ok('SALES', 'get', '/dashboard/pipeline');
+    expect(pipe.stages.map((s: { key: string }) => s.key)).toEqual(['NEW', 'CONTACTED', 'TEST_DRIVEN', 'QUOTED', 'BOOKED', 'DELIVERED', 'LOST']);
+    expect(pipe.stages.find((s: { key: string }) => s.key === 'NEW').to).toBe('#/leads/view/new');
+    expect(pipe.work.find((w: { label: string; count: number }) => w.label === 'Call first')).toMatchObject({ to: '#/leads/view/first', count: expect.any(Number) });
+    expect(pipe.work.find((w: { label: string }) => w.label === 'Call first').count).toBeGreaterThan(0);
+    const first = await ok('SALES', 'get', `/leads?view=first&q=${lead.number}`);
+    expect(first.map((r: { id: string }) => r.id)).toContain(lead.id);
+    expect(pipe.next.every((r: { why: string }) => r.why.length > 0)).toBe(true);
+    const other = await ok('SALES2', 'get', '/dashboard/pipeline');
+    expect(other.next.some((r: { id: string }) => r.id === lead.id)).toBe(false);
+    const listed = await ok('SALES', 'get', `/leads?view=new&q=${lead.number}`);
+    expect(listed.map((r: { id: string }) => r.id)).toContain(lead.id);
+    await refuse(403, 'CASHIER', 'get', '/dashboard/pipeline');
+  });
+
   it('gives a walk-in to a salesperson, blocks duplicates and keeps customers private', async () => {
     const lead = await newLead();
     expect(await tasksOf('SALES', lead.id)).toEqual(['FIRST_CONTACT']);

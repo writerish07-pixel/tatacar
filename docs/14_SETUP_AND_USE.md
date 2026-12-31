@@ -80,6 +80,26 @@
 
 In **Staff**, each sales person is placed under a team leader, sales manager or GM. Posts nobody holds are left out, so a salesperson can report straight to a sales manager. Everywhere a salesperson is chosen, the lists go Sales Manager, Team Leader, Salesperson. **Next in turn** stays inside the team chosen. Discount approvals follow the same line. A senior cannot be switched off or change job until their team is moved.
 
+### Salesperson dashboard
+
+On **Today**, a salesperson sees their own customers. A team leader sees the team. An EV or PV manager, the GM and the owner see that sales side. Each number opens the list behind it.
+
+A four-wheeler sale, as showrooms usually run it, moves only when the step has happened:
+
+| Step | What the salesperson does | Where it is on the dashboard |
+|---|---|---|
+| New enquiry | Call. Record source, model and who owns the customer | **New enquiry**. **Call first** until the first call is saved |
+| Spoken to | Ask use, budget, fuel, when they will buy, loan or own money, and any old car | **Spoken to** |
+| Test drive | Book the slot. Start with the licence and kilometres. Finish the drive | **Test drives open**. **Test drive done** after it is finished |
+| Quotation | Give the on-road price the same day. Colour can wait | **Quotation given**. **Colour not decided** until a colour is chosen |
+| Follow-up | Every open customer has a next date | **Follow up today** |
+| Old car and loan | Keep the old car separate from the offer. Loan papers go to finance after booking | **Old car noted**, **Paying by loan** |
+| Booking | Papers, then payment proof. The oldest matching car is held | **Booked**, **Booking papers or payment**, **Waiting for a car** |
+| Delivered | Handover after every desk has cleared the car | **Delivered** |
+| Lost | Write the reason | **Lost** |
+
+**This month** counts enquiries that arrived this month and how many were called, driven, quoted, booked and delivered. **Customers to act on** lists the people whose first call, follow-up, test drive, colour or booking papers are still open.
+
 ## 3. How a sale moves
 
 | Step | Who | What happens next, by itself |
