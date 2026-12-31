@@ -34,7 +34,7 @@
 
 1. Sign in as `OWNER_01`. Change the password: press your name at the top.
 2. **Settings:** dealer name, address, GST number, bank details, terms. Check the money rules with your CA, above all TCS.
-3. **Upload lists.** Choose an Excel file. The app reads the headings, finds the lists it knows and uploads them in the right order. Sample files are on the same screen.
+3. **Upload lists.** Choose an Excel file. The app reads the headings, finds the lists it knows and uploads them in the right order. **Excel files to fill** on the same screen are made from the lists now in the app: model, fuel, variant, year, colour, status, job and senior are chosen from dropdowns that depend on each other. Only the price list file can add a new variant or colour, and Excel asks before it accepts one.
    1. Price list, with colours, accessories, coatings and loan banks as further sheets. The columns are the dealer's own (`YEAR`, `PPL`, `Fuel`, `Variant`, `ESP`, `CONSUMER`, `RTO`, `Insurance`, `EW 1 Year` and so on). Blank, 0 and ₹1 mean "not available". Extra columns named `Discount: ...`, `Charge: ...` or `Optional: ...` appear in quotations by that name.
    2. Stock. Tata's DealerStock sheet works unchanged: Allocated comes in as Blocked, In Transit as on the way. Names are matched to the price list.
    3. Staff, with seniors above their teams.

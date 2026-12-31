@@ -12,6 +12,7 @@ import { DocumentsService, MAX_FILE, type UploadedDoc } from './documents.servic
 import * as D from './dto';
 import { LeadsService } from './leads.service';
 import { SettingsService } from './settings.service';
+import { TEMPLATE_KINDS, type TemplateKind, TemplatesService } from './templates.service';
 
 const DESKS: UserRole[] = ['FINANCE_MANAGER', 'CASHIER_MANAGER', 'ACCOUNTS_MANAGER', 'ACCESSORIES_MANAGER', 'PDI_MANAGER', 'INSURANCE_EXEC', 'RTO_EXEC', 'CRM_EXEC'];
 const LEAD_VIEWERS: UserRole[] = [...SALES_SIDE, 'RECEPTION', 'CRM_EXEC'];
@@ -30,6 +31,7 @@ export class ShowroomController {
     private readonly control: ControlService,
     private readonly settings: SettingsService,
     private readonly documents: DocumentsService,
+    private readonly templates: TemplatesService,
   ) {}
 
   // Catalogue, stock and set-up
@@ -40,6 +42,11 @@ export class ShowroomController {
   @Post('import/:kind') @Roles(...BOSS) import(@CurrentUser() u: User, @Param('kind') kind: string, @Body() d: D.ImportDto) {
     if (!IMPORT_KINDS.includes(kind as ImportKind)) throw new BadRequestException('Unknown list');
     return this.catalog.import(u, kind as ImportKind, d.rows, d.full);
+  }
+  /** Excel files with dropdowns from the live lists, sent as text like the customer papers. */
+  @Get('templates/:kind') @Roles(...BOSS) @Header('Cache-Control', 'no-store') template(@Param('kind') kind: string) {
+    if (!TEMPLATE_KINDS.includes(kind as TemplateKind)) throw new BadRequestException('Unknown list');
+    return this.templates.make(kind as TemplateKind);
   }
   @Get('settings') @Roles(...BOSS) getSettings() { return this.settings.get(); }
   @Patch('settings') @Roles(...BOSS) setSettings(@CurrentUser() u: User, @Body() d: D.SettingsDto) { return this.settings.update(u.id, d.values); }

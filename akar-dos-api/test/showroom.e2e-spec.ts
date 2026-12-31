@@ -1,6 +1,7 @@
 import '../src/timezone';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { Workbook } from 'exceljs';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
@@ -549,6 +550,19 @@ describe('Showroom journey (e2e)', () => {
     expect(saved).toMatchObject({ deliveryPlace: 'Vaishali Nagar', instructions: 'Ribbon', total: 1693600 });
     expect(saved.lead.details.pan).toBeUndefined();
     expect(JSON.stringify(await booking(b.id, 'SALES'))).not.toContain('"limits"');
+  });
+
+  it('makes Excel files with dropdowns from the live lists', async () => {
+    const file = await ok('GM', 'get', '/templates/stock');
+    const wb = new Workbook();
+    await wb.xlsx.load(Buffer.from(file.base64, 'base64') as unknown as Parameters<typeof wb.xlsx.load>[0]);
+    const ws = wb.getWorksheet('Stock')!;
+    for (const cell of ['A2', 'B2', 'C2', 'D2', 'E2', 'I2']) expect(ws.getCell(cell).dataValidation).toMatchObject({ type: 'list', errorStyle: 'stop' });
+    // Excel refuses a longer list formula.
+    for (const cell of ['B2', 'C2', 'D2', 'E2']) expect(ws.getCell(cell).dataValidation.formulae[0].length).toBeLessThanOrEqual(255);
+    expect(wb.getWorksheet('Lists')!.state).toBe('hidden');
+    await refuse(403, 'SALES', 'get', '/templates/prices');
+    await refuse(400, 'GM', 'get', '/templates/other');
   });
 
   it('guards staff changes', async () => {

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import readXlsxFile from 'read-excel-file/universal-single-thread';
-import { patch, post, type Role } from '../api';
+import { get, patch, post, type Role } from '../api';
 import { ActionForm, Field, Loader, Page, Problem, Sheet, Tag, text, useAction, useLoad, useUser, roleName } from '../ui';
 
 const ROLES: Role[] = ['OWNER', 'GM', 'EV_MANAGER', 'PV_MANAGER', 'TL', 'SALES', 'RECEPTION', 'TD_COORDINATOR', 'CASHIER_MANAGER', 'ACCOUNTS_MANAGER', 'FINANCE_MANAGER', 'ACCESSORIES_MANAGER', 'PDI_MANAGER', 'INSURANCE_EXEC', 'RTO_EXEC', 'CRM_EXEC'];
@@ -89,13 +89,22 @@ const KINDS: Kind[] = [
   { value: 'staff', label: 'Staff', help: 'Logins, jobs and who reports to whom. Seniors first.', match: (has) => has('loginid', 'salesteamid') && has('role') },
   { value: 'leads', label: 'Enquiries', help: 'Customers to follow up. Without a salesperson they are shared out in turn.', match: (has) => has('mobile') && has('name', 'customername') && has('model') && has('fuel') },
 ];
-const SAMPLES: Array<[string, string, string]> = [
-  ['price-list-sample.xlsx', 'Price list', 'Prices, colours, accessories, coatings and banks, one sheet each'],
-  ['stock-sample.xlsx', 'Stock', 'Cars by chassis number'],
-  ['staff-sample.xlsx', 'Staff', 'Logins and jobs'],
-  ['dealer-details-sample.xlsx', 'Dealer details', 'Address, GST, bank account, terms'],
-  ['enquiries-sample.xlsx', 'Enquiries', 'Customers to follow up'],
+const FILES: Array<[string, string, string]> = [
+  ['prices', 'Price list', 'Prices, colours, accessories, coatings and banks. The only file that can add a new variant'],
+  ['stock', 'Stock', 'Model, fuel, variant, year and colour from dropdowns'],
+  ['staff', 'Staff', 'Job and senior from dropdowns'],
+  ['details', 'Dealer details', 'Address, GST, bank account, terms'],
+  ['leads', 'Enquiries', 'Customers to follow up, model and salesperson from dropdowns'],
 ];
+async function download(kind: string) {
+  const { name, base64 } = await get<{ name: string; base64: string }>(`/templates/${kind}`);
+  const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
 
 function parseCsv(input: string): string[][] {
   const rows: string[][] = [[]];
@@ -148,6 +157,7 @@ export function Imports() {
   const [results, setResults] = useState<Array<{ sheet: FoundSheet; result: Result }>>([]);
   const [doing, setDoing] = useState('');
   const act = useAction();
+  const files = useAction();
   const known = (sheets ?? []).filter((s) => s.kind && s.rows.length).sort((a, b) => KINDS.indexOf(a.kind!) - KINDS.indexOf(b.kind!));
   const chosen = known.filter((s) => !off.includes(s.name));
   const flip = (list: string[], name: string, on: boolean) => (on ? [...list, name] : list.filter((x) => x !== name));
@@ -157,7 +167,7 @@ export function Imports() {
         <Field label="Excel or CSV file" hint="Your own workbook works too. The app reads the headings and picks the sheets it can use."><input type="file" accept=".xlsx,.csv" onChange={(e) => { const f = e.target.files?.[0]; setSheets(null); setResults([]); setOff([]); setFull([]); if (f) void act.run(async () => setSheets(await readSheets(f))); }} /></Field>
         <Problem text={act.error} />
         {act.busy && !sheets ? <p role="status">Reading the file…</p> : null}
-        {sheets && known.length === 0 ? <p className="notice">No sheet in this file has the headings of a list. Compare it with the sample files below.</p> : null}
+        {sheets && known.length === 0 ? <p className="notice">No sheet in this file has the headings of a list. Use the files below.</p> : null}
         {known.length ? (
           <>
             <div className="checks">
@@ -192,9 +202,10 @@ export function Imports() {
         </div>
       </section>
       <section className="card">
-        <h2>Sample files</h2>
-        <p className="muted">Download, remove the example rows, fill in your own and upload. Keep the headings as they are.</p>
-        <div className="rows">{SAMPLES.map(([file, label, note]) => <a className="row" key={file} href={`/samples/${file}`} download><span><b>{label}</b><small>{note}</small></span><span className="right">Download</span></a>)}</div>
+        <h2>Excel files to fill</h2>
+        <p className="muted">Made from your lists as they are now, with dropdowns to choose from. Download, change or add rows, and upload the file above. Upload the price list first: the other files take their cars from it.</p>
+        <Problem text={files.error} />
+        <div className="rows">{FILES.map(([file, label, note]) => <button className="row" key={file} disabled={files.busy} onClick={() => void files.run(() => download(file))}><span><b>{label}</b><small>{note}</small></span><span className="right">Download</span></button>)}</div>
       </section>
       <section className="card">
         <h2>What each list does</h2>
