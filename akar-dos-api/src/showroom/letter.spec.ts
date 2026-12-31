@@ -1,0 +1,68 @@
+import { madeUpLetter } from '../../test/letter-fixture';
+import { assign, type Car, closeness, schemeLines, wanted } from './letter.match';
+import { LetterError, readLetter } from './letter.reader';
+import { calculateQuote } from './pricing.engine';
+
+const at = (s: string) => new Date(s);
+const pages = (rows: string[][], from = '2030-04-01', to = '2030-04-30', till = '2030-04-15') => madeUpLetter({ model: 'Zeta', year: 2030, from: at(from), to: at(to), till: at(till), rows });
+const ROWS = [
+  ['Zeta', 'Zeta Petrol Manual|(Smart+, Pure+ PS)', '1,000', '2,000', '3,000', '4,000', '500', '700', '0', '7,700'],
+  ['', 'Remaining All PLs of Zeta|Petrol (except Creative)', '1,000', '0', '3,000', '4,000', '0', '0', '6,000', '7,000'],
+  ['', 'Diesel DK PLs', '0', '100', '0', '0', '500', '700', '900', '1,700'],
+  ['', 'Diesel Legend PLs', '0', '100', '0', '0', '500', '700', '900', '1,999'],
+];
+const car = (variant: string, fuel = 'Petrol'): Car => ({ model: 'Zeta', fuel, variant });
+
+describe('Scheme letter', () => {
+  const letter = readLetter(pages(ROWS));
+
+  it('reads dates, joined cells, wrapped words and amounts', () => {
+    expect(letter).toMatchObject({ kind: 'PV', from: '2030-04-01', to: '2030-04-30', region: 'Z9', year: 2030 });
+    expect(letter.rows.map((r) => [r.model, r.cars, r.max])).toEqual([
+      ['Zeta', 'Zeta Petrol Manual (Smart+, Pure+ PS)', 7700], ['Zeta', 'Remaining All PLs of Zeta Petrol (except Creative)', 7000], ['Zeta', 'Diesel DK PLs', 1700], ['Zeta', 'Diesel Legend PLs', 1999],
+    ]);
+    expect(letter.rows[0].amounts).toContainEqual({ code: 'DISCOUNT:ADDITIONAL EXCHANGE SCRAP', label: 'Additional scrap bonus', amount: 700, until: '2030-04-15' });
+    expect(letter.offers).toEqual([{ code: 'DISCOUNT:SSS TATA GROUP', label: 'SSS Tata Group (Power of 12)', model: 'Zeta', fuel: 'All', amount: 5000 }]);
+  });
+
+  it('checks each line against its own Max offer and learns what cannot be combined', () => {
+    // 1,000 with 6,000 loyalty is 7,000; with the scrap offer as well it would be 11,000.
+    expect(letter.rows.map((r) => [r.addsUp, r.onlyOne])).toEqual([[true, false], [true, true], [true, false], [false, false]]);
+  });
+
+  it('puts the end of a carnival in the right year', () => {
+    expect(readLetter(pages(ROWS, '2030-12-20', '2031-01-05', '2030-12-28')).rows[0].amounts.find((a) => a.until)?.until).toBe('2030-12-28');
+  });
+
+  it('refuses other files', () => {
+    expect(() => readLetter([{ words: [{ s: 'Invoice', x: 1, y: 1, w: 9 }], h: [], v: [] }])).toThrow(LetterError);
+  });
+
+  it('gives every car its line', () => {
+    const cars = [car('Zeta Smart + 1.2'), car('Zeta Smart + AMT 1.2'), car('Zeta Pure + PS 1.2'), car('Zeta Pure + S 1.2'), car('Zeta Creative 1.2'), car('Zeta Pure L 1.5 DK', 'Diesel'), car('Zeta Pure L 1.5', 'Diesel')];
+    expect(assign(letter.rows, cars, false).map((a) => a.row?.max ?? 0)).toEqual([7700, 7000, 7700, 7000, 0, 1700, 0]);
+  });
+
+  it.each([
+    ['Pure+ Family', 'Zeta Pure+A CNG', 2], ['Pure+ A (MT, AMT) & Creative MT Family', 'Zeta Pure+A CNG AMT', 3], ['Creative AMT Family', 'Zeta Creative+ AMT', 3],
+    ['Pure+ A (MT, AMT) & Creative MT Family', 'Zeta Creative AMT', -1], ['Pure Family & Adventure Family (without L & DK)', 'Zeta Adventure+ L AT 1.5D', -1], ['Zeta (Non X PLs)', 'Zeta Smart X 1.2', -1], ['Zeta X', 'Zeta Smart X 1.2', 2],
+  ])('%s and %s', (words, variant, score) => {
+    expect(closeness(wanted('Zeta', words, false), car(variant), [car(variant)])).toBe(score);
+  });
+
+  it('keeps cars from before the facelift apart, and names words it does not know', () => {
+    const all = [{ model: 'Punch', fuel: 'Petrol', variant: 'Punch2.0 Pure' }, { model: 'Punch', fuel: 'Petrol', variant: 'Punch Pure' }];
+    expect(all.map((c) => closeness(wanted('Punch Outgoing', 'Punch Outgoing', false), c, all) >= 0)).toEqual([false, true]);
+    expect(wanted('Zeta', 'Zeta Petrol Signature (without L & DK)', false).unknown).toEqual(['Signature']);
+  });
+
+  it('gives lines a quotation can use', () => {
+    const lines = schemeLines(letter, letter.rows[1], car('Zeta Pure + S 1.2'), []);
+    const quote = (...codes: string[]) => () => calculateQuote({ exShowroom: 100000, lines, chosenCodes: codes.map((c) => `DISCOUNT:${c}`), additionalDiscount: 0, accessories: [], tcs: { enabled: false, threshold: 0, ratePercent: 0 } }).total;
+    expect(quote('CONSUMER', 'LOYALTY', 'SSS TATA GROUP')()).toBe(88000);
+    expect(quote('LOYALTY', 'EXCHANGE SCRAP')).toThrow('cannot be given together');
+    // Without a main offer the carnival bonus is the offer for the old car: only one of the two.
+    const alone = schemeLines(letter, letter.rows[2], car('Zeta Pure DK', 'Diesel'), []);
+    expect(alone.filter((l) => l.group === 'EXCHANGE').map((l) => [l.label, l.amount])).toEqual([['Exchange bonus', 500], ['Scrap bonus', 700]]);
+  });
+});

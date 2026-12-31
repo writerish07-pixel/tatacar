@@ -7,6 +7,7 @@ import { BookingsService } from './bookings.service';
 import type { CustomerCheckDto, RangeDto } from './dto';
 import { endOfToday, LeadsService, startOfToday } from './leads.service';
 import { bosses } from './seniors';
+import { SchemesService } from './schemes.service';
 import { SettingsService } from './settings.service';
 import { STEP_BY_CODE } from './steps.engine';
 import { SYSTEM, type Work, WorkService } from './work.service';
@@ -26,6 +27,7 @@ export class ControlService implements OnModuleInit, OnModuleDestroy {
     private readonly settings: SettingsService,
     private readonly bookings: BookingsService,
     private readonly leads: LeadsService,
+    private readonly schemes: SchemesService,
   ) {}
 
   onModuleInit(): void {
@@ -115,6 +117,7 @@ export class ControlService implements OnModuleInit, OnModuleDestroy {
       if (!free) return;
       await this.bookings.allotWaiting(w);
       await this.leads.releaseWaitingDrives(w);
+      await this.schemes.remind(w);
       await this.lateLeads(w);
       await this.lateSteps(w, settings.stepReminderHours);
       const due = await w.tx.lead.count({ where: await this.dueWhere(w.tx) });

@@ -13,6 +13,7 @@ import { lineOf } from '../common/reporting';
 import { colourOf, NO_COLOUR } from './colours';
 import { carName, COD, coatingLines, TRC } from './pricing.columns';
 import { bosses, type CarLimits, limitOf } from './seniors';
+import { running, today } from './schemes.service';
 import { SettingsService } from './settings.service';
 import { type Work, WorkService } from './work.service';
 
@@ -446,11 +447,12 @@ export class LeadsService {
     if (!item?.active) throw new BadRequestException('Choose a car from the price list');
     const ids = [...new Set(dto.accessoryIds)];
     const accessories = await tx.accessory.findMany({ where: { id: { in: ids }, active: true } });
+    if (dto.sss && dto.chosenCodes.some((c) => c.startsWith('DISCOUNT:SSS'))) throw new BadRequestException('The SSS offer of the scheme letter is already chosen. Leave the SSS amount empty');
     if (accessories.length !== ids.length) throw new BadRequestException('An accessory is no longer in the list');
     try {
       const breakdown = calculateQuote({
         exShowroom: Number(item.exShowroom),
-        lines: [...(item.lines as unknown as PriceLine[]).filter((l) => l.code !== TRC || settings.chargeTrc), ...coatingLines(settings.coatings)],
+        lines: [...running(item.lines as unknown as PriceLine[]).filter((l) => l.code !== TRC || settings.chargeTrc), ...coatingLines(settings.coatings)],
         chosenCodes: dto.chosenCodes,
         additionalDiscount: dto.additionalDiscount,
         sss: dto.sss ?? 0,
@@ -496,7 +498,7 @@ export class LeadsService {
           accessoryTotal: breakdown.accessoryTotal,
           total: breakdown.total,
           status: allowed ? 'APPROVED' : 'PENDING_APPROVAL',
-          validUntil: new Date(Date.now() + settings.quotationValidDays * 86400000),
+          validUntil: validUntil(item, dto.chosenCodes, settings.quotationValidDays),
           createdById: user.id,
           createdByName: user.name,
         },
@@ -546,6 +548,13 @@ export class LeadsService {
     if (!q) throw new NotFoundException('Quotation not found');
     return { ...q, settings: await this.settings.get() };
   }
+}
+
+/** A quotation does not outlive the offers in it. After the end of a letter Tata continues it, so then only the usual days count. */
+function validUntil(item: PriceListItem, codes: string[], days: number): Date {
+  const ends = (item.lines as unknown as PriceLine[]).filter((l) => codes.includes(l.code)).flatMap((l) => [l.until, l.ends]).filter((d): d is string => Boolean(d) && d! >= today());
+  // Kept as a date. A booking is taken until that day is over.
+  return new Date(Math.min(Date.now() + days * 86400000, ...ends.map((d) => new Date(d).getTime())));
 }
 
 /**

@@ -8,6 +8,7 @@ import { Leads, LeadPage, NewLead } from './screens/Leads';
 import { Login } from './screens/Login';
 import { QuotationPage, Quotations, QuoteRows, type QuoteRow } from './screens/Quotations';
 import { QuoteBuilder } from './screens/QuoteForm';
+import { SchemeCard, SchemeLetterPage, Schemes } from './screens/Schemes';
 import { Imports, Settings, Staff } from './screens/Setup';
 import { Drives, Stock } from './screens/Yard';
 
@@ -25,6 +26,7 @@ const NAV: Array<{ to: string; label: string; roles?: Role[] }> = [
   { to: '#/checks', label: 'Customer checks', roles: [...BOSS, 'CRM_EXEC', 'ACCOUNTS_MANAGER'] },
   { to: '#/reports', label: 'Reports', roles: [...MANAGERS, 'TL'] },
   { to: '#/staff', label: 'Staff', roles: BOSS },
+  { to: '#/schemes', label: 'Scheme letters', roles: BOSS },
   { to: '#/import', label: 'Upload lists', roles: BOSS },
   { to: '#/settings', label: 'Settings', roles: BOSS },
 ];
@@ -116,6 +118,7 @@ function Route({ hash }: { hash: string }) {
     case 'checks': return <Checks />;
     case 'reports': return <Reports />;
     case 'staff': return <Staff />;
+    case 'schemes': return id ? <SchemeLetterPage key={id} id={id} /> : <Schemes />;
     case 'import': return <Imports />;
     case 'settings': return <Settings />;
     default: return <Empty>This page does not exist. <a href="#/">Go to Today</a></Empty>;
@@ -128,6 +131,7 @@ function linkFor(type: string | null, id: string | null): string {
     case 'quotation': return `#/quotations/${id}`;
     case 'booking': return `#/bookings/${id}`;
     case 'test_drive': return '#/drives';
+    case 'schemes': return '#/schemes';
     case 'payment': case 'refund': return '#/money';
     case 'check': case 'checks': return '#/checks';
     default: return '#/';
@@ -189,7 +193,7 @@ function Today() {
       {list('Waiting for you', open, 'due')}
       {list('Today', today, 'due')}
       {list('Later', later)}
-      {BOSS.includes(user.role) ? <QuotationRecords /> : null}
+      {BOSS.includes(user.role) ? <><QuotationRecords /><SchemeCard /></> : null}
       {data.completedToday.length ? <p className="muted">{data.completedToday.length} finished today</p> : null}
     </Page>
   );

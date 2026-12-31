@@ -50,13 +50,22 @@
    - **Replace** also removes what is not in the file. Allotted cars, demo cars, staff, enquiries and dealer details are never removed. If a row has a problem, nothing is removed.
 
    Several files can be chosen together. Rows with problems are listed; the rest go in. **Missing data** on the same screen lists what still has to be filled in: cars without a price, scheme, limit or colour, jobs with nobody, people without a senior and empty dealer details.
+   **Scheme letters.** Upload Tata's monthly PDF, one for petrol, diesel and CNG and one for electric, on the dashboard or in **Scheme letters**.
+   - The app reads the offer tables, the dates and the corporate, SSS and SBI YONO tables. It works on the owner's own device and server; no outside service sees the letter. A scan (a picture) cannot be read.
+   - Every line is checked against the **Max offer** printed in the letter. A line that does not add up is not used. The same check finds the cars where only one of exchange, scrap and loyalty is allowed.
+   - Each line is matched to the cars of the price list by model, fuel, variant, gearbox, battery, L, DK, Camo, and before or after the facelift (Outgoing, MCE). Cars that fit two lines get the smaller offer and are listed to check. Another line can be chosen for any car; the choice is kept for next month's letter if the line has the same words.
+   - **Use this letter** replaces the old schemes. The letter covers cars of the year it names (MY26). Old offers that are not in it, such as RAS support, are taken away unless ticked.
+   - Exchange carnival offers disappear from quotations after their last day. A quotation is not valid longer than the offers in it.
+   - After its last day a letter goes on, as Tata writes, until the next one is used. The quotation form then shows a warning, and the owner and GM get a job to upload the new one.
+   - When a price file is uploaded later, the letter still decides the schemes, and new variants get theirs.
+   - The dealer's share of each scheme and the claim rules are not used yet. The PDF is kept and can be downloaded.
 4. **Discount limits:** write the most each person may give in **Staff**, in the box beside the name, then press Save. That limit counts on every car. For people without one, `Sales Limit`, `TL Limit` and `Manager Limit` in the price list set the most each post may give on each car (`CA_Cap`, `TL_Cap` and `AddDiscLim` in the old sheet). If the car has none either, every extra discount needs approval. An upload never takes away a limit set in Staff. The Staff screen is in the order GM, sales manager, team leader, salespeople; the other departments come after them.
 5. On each phone, open the address in Chrome and choose **Add to Home screen**.
 
 ### Rules of a quotation
 
 - Price after discount = ex-showroom, less schemes, additional discount and SSS. TCS is 1% of that when it is above ₹10 lakh.
-- Only one of each: exchange or scrap, corporate offer, loyalty, registration type, warranty, coating. An additional exchange bonus needs its exchange offer. Add-ons need our insurance.
+- Only one of each: exchange or scrap, corporate or SSS offer, loyalty, registration type, warranty, coating. An additional exchange bonus needs its exchange offer. Add-ons need our insurance.
 - Additional discount and SSS together are compared with the limit. The scrap certificate (Safari, Harrier) and the corporate offer (EV) lower a limit from the price list, not one from Staff. The app never sends the limits or the dealer margin to a phone.
 - TRC is charged only if switched on in Settings.
 - The dashboard has **New quotation** for everyone who sells, the owner included. The owner and GM choose who looks after the customer: **Me** (no salesperson is told) or a salesperson. After a trial, mark the enquiry lost with the reason Test.

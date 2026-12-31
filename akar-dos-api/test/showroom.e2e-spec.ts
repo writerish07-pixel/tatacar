@@ -2,6 +2,7 @@ import '../src/timezone';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Workbook } from 'exceljs';
+import { madeUpLetter } from './letter-fixture';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
@@ -649,6 +650,82 @@ describe('Showroom journey (e2e)', () => {
     expect(file).toMatchObject({ updated: 1, errors: [] });
     expect(await asks(8000)).toBe(false);
     await ok('GM', 'patch', `/users/${ids.SALES}`, { discountCap: 0 });
+  });
+
+  it('takes a scheme letter: check, correct, use, and stop the carnival on its last day', async () => {
+    const DAY = 86400000;
+    const day = (n: number) => new Date(Date.now() + 5.5 * 3600000 + n * DAY);
+    const iso = (n: number) => day(n).toISOString().slice(0, 10);
+    const model = `Letter${RUN.replace(/\d/g, (d) => 'abcdefghij'[Number(d)])}`;
+    // Cars of 2041, so that the letter changes nothing for the other tests.
+    const car = (Variant: string, more: object = {}) => ({ Model: model, Fuel: 'Petrol', Variant, Year: 2041, ESP: 700000, Colours: 'White', ...more });
+    await ok('GM', 'post', '/import/prices', { rows: [car('Pure 1.2', { CONSUMER: 99, 'RAS SUPPORT': 77, 'Discount: Festival': 55 }), car('Creative 1.2'), car('Smart 1.2', { CONSUMER: 88 })] });
+    const items = await prisma.priceListItem.findMany({ where: { modelYear: 2041, variant: { in: ['Pure 1.2', 'Creative 1.2', 'Smart 1.2'] }, exShowroom: 700000 }, orderBy: { updatedAt: 'desc' }, take: 3 });
+    const of = (name: string) => items.find((i) => i.variant.startsWith(name))!;
+    const rows = [
+      [model, 'Pure', '1,000', '2,000', '3,000', '4,000', '500', '700', '0', '7,700'],
+      ['', 'Creative', '1,500', '0', '3,000', '4,000', '0', '0', '6,000', '7,500'],
+    ];
+    const pages = (from = -2) => JSON.stringify(madeUpLetter({ model, year: 2041, from: day(from), to: day(5), till: day(1), rows }));
+    const PDF = Buffer.from('%PDF-1.7 made up');
+    const post = (who: string, text: string, file = PDF) => send(who, '/scheme-letters', { pages: text, name: 'letter.pdf' }, file);
+    expect((await post('SALES', pages())).status).toBe(403);
+    expect((await post('GM', pages(), PNG)).status).toBe(400);
+    expect((await post('GM', '[{"words":1}]')).status).toBe(400);
+
+    const early = (await post('GM', pages(2))).body.data.id;
+    expect(await refuse(409, 'GM', 'post', `/scheme-letters/${early}/apply`, { picks: [], keep: [] })).toContain('starts on');
+    const { id } = (await post('GM', pages())).body.data;
+    await refuse(404, 'GM', 'get', `/scheme-letters/${early}`); // One waiting letter of a kind.
+    const view = await ok('GM', 'get', `/scheme-letters/${id}`);
+    const rowOf = (variant: string) => view.cars.find((c: { id: string }) => c.id === of(variant).id).row;
+    expect([view.from, view.to, rowOf('Smart'), view.rows.every((r: { addsUp: boolean }) => r.addsUp)]).toEqual([iso(-2), iso(5), '', true]);
+    expect(view.others.map((o: { label: string }) => o.label)).toEqual(expect.arrayContaining(['RAS support', 'Festival']));
+    expect(await ok('GM', 'post', `/scheme-letters/${id}/apply`, { picks: [{ id: of('Smart').id, row: rowOf('Pure') }], keep: ['DISCOUNT:FESTIVAL'] })).toEqual({ cars: 3 });
+    try {
+      const codes = async (variant: string) => ((await ok('SALES', 'get', `/prices/${of(variant).id}`)) as Array<{ code: string; kind: string; amount: number }>).filter((l) => l.kind === 'DISCOUNT').map((l) => `${l.code.slice(9)} ${l.amount}`);
+      const pure = ['CONSUMER 1000', 'INTERVENTION 2000', 'EXCHANGE 3000', 'ADDITIONAL EXCHANGE 500', 'EXCHANGE SCRAP 4000', 'ADDITIONAL EXCHANGE SCRAP 700', 'SSS TATA GROUP 5000'];
+      expect((await codes('Pure')).sort()).toEqual([...pure, 'FESTIVAL 55'].sort());
+      expect(await codes('Smart')).toEqual(pure);
+
+      const quote = (variant: string, chosen: string[], more = {}) => quoteBody({ priceListId: of(variant).id, chosenCodes: chosen.map((c) => `DISCOUNT:${c}`), ...more });
+      expect(await refuse(400, 'SALES', 'post', '/quotations/preview', await quote('Creative', ['EXCHANGE', 'LOYALTY']))).toContain('cannot be given together');
+      expect(await refuse(400, 'SALES', 'post', '/quotations/preview', await quote('Pure', ['SSS TATA GROUP'], { sss: 100 }))).toContain('already chosen');
+      const lead = await newLead();
+      const ends = async (chosen: string[]) => {
+        const q = await ok('SALES', 'post', `/leads/${lead.id}/quotations`, await quote('Pure', chosen));
+        return new Date(new Date((await ok('SALES', 'get', `/quotations/${q.id}`)).validUntil).getTime() + 5.5 * 3600000).toISOString().slice(0, 10);
+      };
+      // A quotation ends with the offers in it.
+      expect([await ends(['CONSUMER']) <= iso(5), await ends(['EXCHANGE', 'ADDITIONAL EXCHANGE'])]).toEqual([true, iso(1)]);
+
+      // A price file does not bring old schemes back, and a new variant gets the scheme of the letter.
+      const again = await ok('GM', 'post', '/import/prices', { rows: [car('Pure 1.2', { CONSUMER: 99 }), car('Pure S 1.2')] });
+      expect(again.notes.join(' ')).toContain('scheme letter');
+      expect((await codes('Pure')).sort()).toEqual([...pure, 'FESTIVAL 55'].sort());
+      const fresh = await prisma.priceListItem.findFirstOrThrow({ where: { modelYear: 2041, model: of('Pure').model, variant: 'Pure S 1.2' } });
+      expect(JSON.stringify(fresh.lines)).toContain('INTERVENTION');
+
+      // The day after the carnival its bonuses are gone, the rest stays.
+      const now = of('Pure').id;
+      const lines = (await prisma.priceListItem.findUniqueOrThrow({ where: { id: now } })).lines as Array<{ until?: string }>;
+      await prisma.priceListItem.update({ where: { id: now }, data: { lines: lines.map((l) => (l.until ? { ...l, until: iso(-1) } : l)) } });
+      expect((await codes('Pure')).filter((c) => c.startsWith('ADDITIONAL'))).toEqual([]);
+      await refuse(400, 'SALES', 'post', '/quotations/preview', await quote('Pure', ['EXCHANGE', 'ADDITIONAL EXCHANGE']));
+
+      // An ended letter goes on, and the seniors get a job until the next one is used.
+      await prisma.schemeLetter.update({ where: { id }, data: { endsOn: new Date(iso(-1)) } });
+      await app.get(ControlService).sweep();
+      expect(await tasksOf('GM', 'PV')).toEqual(['SCHEME_LETTER']);
+      const next = (await post('GM', pages())).body.data.id;
+      expect((await ok('GM', 'get', `/scheme-letters/${next}`)).cars.find((c: { id: string }) => c.id === of('Smart').id)).toMatchObject({ picked: true, row: rowOf('Pure') });
+      await ok('GM', 'post', `/scheme-letters/${next}/apply`, { picks: [], keep: ['DISCOUNT:FESTIVAL'] });
+      expect(await tasksOf('GM', 'PV')).toEqual([]);
+      expect((await ok('GM', 'get', '/scheme-letters')).find((l: { id: string }) => l.id === id).status).toBe('OLD');
+    } finally {
+      await prisma.schemeLetter.deleteMany({ where: { fileName: 'letter.pdf' } });
+      await prisma.priceListItem.updateMany({ where: { modelYear: 2041 }, data: { active: false } });
+    }
   });
 
   it('makes Excel files with dropdowns from the live lists', async () => {

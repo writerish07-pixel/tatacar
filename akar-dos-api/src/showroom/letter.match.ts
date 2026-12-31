@@ -1,0 +1,155 @@
+import { CODE, type Letter, type LetterRow, LOYALTIES } from './letter.reader';
+import type { PriceLine } from './pricing.engine';
+
+/** Finds the cars of the price list that each line of a scheme letter speaks of. */
+export interface Car { model: string; fuel: string; variant: string }
+
+const TRIMS = 'smart|pure|creative|adventure|accomplished|fearless|empowered|x[emtz]a?';
+const first = (s: string) => s.toLowerCase().split(/[\s\d]/)[0];
+
+interface Traits { base: string; plus: boolean; option: string; auto: boolean; a: boolean; l: boolean; dk: boolean; x: boolean; camo: boolean; battery: number; old: boolean }
+/** What a variant name of the price list says: "Nexon Pure + PS AMT 1.2" is Pure+, PS, automatic. */
+export function traits(car: Car, all: Car[]): Traits {
+  const v = car.variant.replace(/\s*\+\s*/g, '+ ').replace(/\s+/g, ' ');
+  const trim = new RegExp(`(?:^|[^a-z])(${TRIMS})(\\+)?(?![a-z])\\s*(.*)$`, 'i').exec(v);
+  const rest = trim?.[3] ?? '';
+  const word = trim?.[1].toLowerCase() ?? '';
+  const xTrim = /^x[emtz]/.test(word);
+  const newer = (s: string) => /\b\d\.0\b/.test(s.replace(/^[a-z]+/i, ' '));
+  const family = all.filter((c) => first(c.model) === first(car.model) && (c.fuel === 'Electric') === (car.fuel === 'Electric'));
+  return {
+    base: xTrim ? word.slice(0, 2) : word, plus: Boolean(trim?.[2]),
+    option: /^PS/.test(rest) ? 'ps' : /^S(?![a-z])/.test(rest) && !/^ST/.test(rest) ? 's' : '',
+    auto: /AMT|DCA|AT(?![A-Z])/.test(v) || /^x[emtz]a$/.test(word), a: /^A(?![A-Za-z])/.test(rest), l: /(?:^|\s)L(?:\(O\))?(?![A-Za-z])/.test(rest), dk: /DK/.test(v), x: /(?:^|\s)X(?![A-Za-z])/.test(rest), camo: /camo/i.test(v),
+    battery: car.fuel === 'Electric' ? Number(/(?<![\d.])([1-9]\d)(?![\d.])/.exec(v)?.[1] ?? 0) : 0,
+    // Cars of before the facelift: Tiago XT, or a Punch without 2.0 where others have it.
+    old: xTrim || (!newer(v) && family.some((c) => newer(c.variant))),
+  };
+}
+
+interface Clause { base?: string; plus?: boolean; option?: string; auto?: boolean; a?: boolean; l?: boolean; dk?: boolean; x?: boolean; camo?: boolean; size?: 'LR' | 'MR'; battery?: number; exact?: boolean }
+const FILLER = /\b(all|pls?|variants?|family|families|remaining|of|and|only|the|ev|petrol|cng|diesel|ice|electric|transmission|manual|automatic|mt|amt|at|dca|lr|mr|outgoing|mce|new|non|legend|camo|my\d\d)\b/gi;
+
+/** One kind of car: "Pure+ A (MT, AMT)", "Creative MT Family", "Legend PLs". Unknown words come back so that a person can look. */
+function clause(raw: string, exact: boolean): { c: Clause; unknown: string } {
+  const text = raw.trim();
+  const c: Clause = {};
+  let rest = text;
+  const take = (re: RegExp, then: (m: RegExpExecArray) => void) => { const m = re.exec(rest); if (m) { then(m); rest = rest.replace(re, ' '); } };
+  take(new RegExp(`(?<![a-z])(${TRIMS})(?![a-z])\\s*(\\+)?`, 'i'), (m) => {
+    c.base = m[1].toLowerCase().slice(0, /^x/i.test(m[1]) ? 2 : undefined);
+    if (m[2]) c.plus = true; else if (exact) c.plus = false;
+    take(/(?<![a-z])(PS|S|A)(?![a-z])/i, (o) => { if (/^a$/i.test(o[1])) c.a = true; else c.option = o[1].toLowerCase(); });
+    if (exact && !c.option) c.option = '';
+  });
+  take(/(?<![a-z])X(?![a-z])/i, () => { c.x = true; });
+  take(/(?<![a-z])DK(?![a-z])/i, () => { c.dk = true; });
+  take(/(?<![a-z])(L|Legend)(?![a-z])/i, () => { c.l = true; });
+  take(/\bcamo\b/i, () => { c.camo = true; });
+  take(/\b(LR|MR)\b/i, (m) => { c.size = m[1].toUpperCase() as 'LR' | 'MR'; });
+  take(/(?<![\d.])([1-9]\d)(?![\d.])/, (m) => { c.battery = Number(m[1]); });
+  const [mt, at] = [/\b(mt|manual)\b/i.test(text), /\b(amt|at|dca|automatic)\b/i.test(text)];
+  if (mt !== at) c.auto = at;
+  const unknown = rest.replace(FILLER, ' ').replace(/[^a-z]+/gi, ' ').trim();
+  return { c, unknown };
+}
+
+const parts = (text: string) => text.split(/,|&|\/|\band\b/i).map((p) => p.trim()).filter(Boolean);
+export interface Wanted { model: string; fuel: string[]; electric: boolean; old?: boolean; any: Clause[]; not: Clause[]; rest: boolean; unknown: string[] }
+
+/** Reads the words of one line of the letter, such as "Nexon Petrol Manual Transmission (Smart+, Pure)". */
+export function wanted(model: string, cars: string, electric: boolean): Wanted {
+  const whole = `${model} ${cars}`;
+  const w: Wanted = { model: first(model.trim() || cars.trim()), electric, fuel: [], any: [], not: [], rest: /\bremaining\b/i.test(cars), unknown: [] };
+  if (/\boutgoing\b/i.test(whole)) w.old = true; else if (/\bMCE\b/i.test(whole)) w.old = false;
+  if (/petrol/i.test(cars)) w.fuel.push('Petrol');
+  if (/\bcng\b/i.test(cars)) w.fuel.push('CNG');
+  if (/diesel|\bD$/i.test(cars.trim())) w.fuel.push('Diesel');
+  const plain = (s: string) => s.replace(new RegExp(`\\b${w.model}\\b`, 'gi'), ' ').replace(/(?<=[a-z])\+(?=(?:empowered|accomplished|adventure|fearless|creative|pure))/gi, ' & ').replace(/\b\d\.0\b/g, ' ').replace(/\bD$/i, ' ');
+  const add = (list: Clause[], text: string, exact: boolean) => {
+    for (const p of parts(text)) {
+      const { c, unknown } = clause(p, exact && !/famil(y|ies)/i.test(p));
+      if (unknown) w.unknown.push(unknown);
+      if (Object.keys(c).length > 0) list.push(c);
+    }
+  };
+  let main = plain(cars);
+  let listed: string | undefined;
+  main = main.replace(/\(([^()]*)\)/g, (_, inside: string) => {
+    const out = /^\s*(?:excl(?:uding|\.)?|except|without|w\/o|non)\b\s*(.*)$/i.exec(inside);
+    if (out) add(w.not, out[1], true);
+    else if (/^[\s,]*(?:(?:mt|amt|at|dca)[\s,]*)+$/i.test(inside)) return /\bmt\b/i.test(inside) && /\b(amt|at|dca)\b/i.test(inside) ? ' ' : ` ${inside} `;
+    else listed = inside;
+    return ' ';
+  });
+  main = main.replace(/\bnon\s+(\w+)/i, (_, name: string) => { add(w.not, name, true); return ' '; });
+  const commas = listed?.includes(',');
+  if (listed !== undefined) add(w.any, listed, Boolean(commas));
+  // "Manual Transmission (Smart+, Pure)": the words outside hold for each car inside.
+  const { c: outer, unknown } = listed === undefined ? { c: {} as Clause, unknown: '' } : clause(main, false);
+  if (listed === undefined) add(w.any, main, false);
+  else {
+    if (unknown) w.unknown.push(unknown);
+    w.any = (w.any.length ? w.any : [{}]).map((c) => ({ ...outer, ...c }));
+  }
+  if (w.rest) w.any = [];
+  return w;
+}
+
+const LONG_RANGE: Record<string, number> = { tiago: 24, punch: 35, nexon: 40 };
+function fits(c: Clause, t: Traits, car: Car): boolean {
+  if (c.base !== undefined && c.base !== t.base) return false;
+  if (c.plus !== undefined && c.plus !== t.plus) return false;
+  if (c.option !== undefined && c.option !== t.option) return false;
+  for (const k of ['auto', 'a', 'l', 'dk', 'x', 'camo'] as const) if (c[k] !== undefined && c[k] !== t[k]) return false;
+  if (c.battery !== undefined && c.battery !== t.battery) return false;
+  if (c.size) {
+    const says = /\b(LR|MR)\b/.exec(car.variant)?.[1] ?? (t.battery ? (t.battery >= (LONG_RANGE[first(car.model)] ?? 0) ? 'LR' : 'MR') : '');
+    if (says !== c.size) return false;
+  }
+  return true;
+}
+
+/** How closely a line describes a car; -1 when it does not. Pure+ A is closer than Pure+ Family. */
+export function closeness(w: Wanted, car: Car, all: Car[]): number {
+  if (first(car.model) !== w.model || (car.fuel === 'Electric') !== w.electric || (w.fuel.length > 0 && !w.fuel.includes(car.fuel))) return -1;
+  const t = traits(car, all);
+  if (w.old !== undefined && w.old !== t.old) return -1;
+  if (w.not.some((c) => fits(c, t, car))) return -1;
+  if (w.any.length === 0) return w.rest ? 0 : 1;
+  const hits = w.any.filter((c) => fits(c, t, car));
+  return hits.length ? 1 + Math.max(...hits.map((c) => (['base', 'a', 'l', 'dk', 'x', 'camo', 'size', 'battery', 'auto'] as const).filter((k) => c[k] !== undefined && c[k] !== false).length)) : -1;
+}
+
+/** For each car the line of the letter that fits best. Two equal lines: the smaller offer, and the car is named so that a person can check. */
+export function assign(rows: LetterRow[], cars: Car[], electric: boolean): Array<{ row: LetterRow | null; doubt: boolean }> {
+  const read = rows.map((row) => ({ row, w: wanted(row.model, row.cars, electric) }));
+  return cars.map((car) => {
+    const scored = read.map(({ row, w }) => ({ row, score: row.addsUp ? closeness(w, car, cars) : -1 })).filter((s) => s.score >= 0);
+    const best = Math.max(...scored.map((s) => s.score));
+    const same = scored.filter((s) => s.score === best).sort((a, b) => a.row.max - b.row.max);
+    return { row: same[0]?.row ?? null, doubt: same.length > 1 && same[0].row.max !== same.at(-1)!.row.max };
+  });
+}
+
+/** The price lines a car gets from its line of the letter and from the corporate, SSS and bank tables. */
+export function schemeLines(letter: Letter, row: LetterRow | null, car: Car, all: Car[]): PriceLine[] {
+  const electric = letter.kind === 'EV';
+  const has = (code: string) => row?.amounts.some((a) => a.code === code) ?? false;
+  const oldCar: string[] = [CODE.EXCHANGE, CODE.SCRAP, CODE.MORE_EXCHANGE, CODE.MORE_SCRAP];
+  const lines: PriceLine[] = (row?.amounts ?? []).map((a) => {
+    const line: PriceLine = { code: a.code, label: a.label, kind: 'DISCOUNT', amount: a.amount, optional: true, ends: letter.to, ...(a.until ? { until: a.until } : {}) };
+    if (a.code === CODE.EXCHANGE || a.code === CODE.SCRAP) line.group = 'EXCHANGE';
+    const main = a.code === CODE.MORE_EXCHANGE ? CODE.EXCHANGE : a.code === CODE.MORE_SCRAP ? CODE.SCRAP : '';
+    // Without a main offer the additional one is the only offer for the old car.
+    if (main) Object.assign(line, has(main) ? { needs: [main] } : { group: 'EXCHANGE', label: main === CODE.SCRAP ? 'Scrap bonus' : 'Exchange bonus' });
+    if (LOYALTIES.includes(a.code)) Object.assign(line, { group: 'LOYALTY', ...(row!.onlyOne ? { not: oldCar.filter(has) } : {}) });
+    return line;
+  });
+  for (const o of letter.offers) {
+    const w = wanted(o.model, /^all$/i.test(o.fuel) ? o.model : `${o.model} ${o.fuel}`, electric);
+    if (closeness(w, car, all) < 0 || lines.some((l) => l.code === o.code)) continue;
+    lines.push({ code: o.code, label: o.label, kind: 'DISCOUNT', amount: o.amount, optional: true, ends: letter.to, ...(o.code === CODE.YONO ? {} : { group: 'CORPORATE' as const }) });
+  }
+  return lines;
+}

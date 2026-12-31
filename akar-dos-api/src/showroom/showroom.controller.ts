@@ -11,6 +11,7 @@ import { ControlService } from './control.service';
 import { DocumentsService, MAX_FILE, type UploadedDoc } from './documents.service';
 import * as D from './dto';
 import { LeadsService } from './leads.service';
+import { SchemesService } from './schemes.service';
 import { SettingsService } from './settings.service';
 import { TEMPLATE_KINDS, type TemplateKind, TemplatesService } from './templates.service';
 
@@ -19,7 +20,7 @@ const LEAD_VIEWERS: UserRole[] = [...SALES_SIDE, 'RECEPTION', 'CRM_EXEC'];
 const MONEY: UserRole[] = [...BOSS, 'CASHIER_MANAGER', 'ACCOUNTS_MANAGER'];
 const LEADERS: UserRole[] = [...MANAGERS, 'TL'];
 const PAPERS: UserRole[] = [...SALES_SIDE, 'ACCOUNTS_MANAGER', 'FINANCE_MANAGER', 'INSURANCE_EXEC', 'RTO_EXEC', 'CASHIER_MANAGER'];
-const OneFile = () => UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_FILE, files: 1 } }));
+const OneFile = () => UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_FILE, files: 1, fieldSize: 4 * 1024 * 1024 } }));
 const Id = () => Param('id', ParseUUIDPipe);
 
 @Controller()
@@ -32,6 +33,7 @@ export class ShowroomController {
     private readonly settings: SettingsService,
     private readonly documents: DocumentsService,
     private readonly templates: TemplatesService,
+    private readonly schemes: SchemesService,
   ) {}
 
   // Catalogue, stock and set-up
@@ -48,6 +50,12 @@ export class ShowroomController {
     if (!TEMPLATE_KINDS.includes(kind as TemplateKind)) throw new BadRequestException('Unknown list');
     return this.templates.make(kind as TemplateKind);
   }
+  // Tata's scheme letters
+  @Get('scheme-letters') @Roles(...BOSS) letters() { return this.schemes.list(); }
+  @Post('scheme-letters') @Roles(...BOSS) @OneFile() addLetter(@CurrentUser() u: User, @Body() d: D.LetterFileDto, @UploadedFile() file?: UploadedDoc) { return this.schemes.upload(u, d.pages, d.name, file); }
+  @Get('scheme-letters/:id') @Roles(...BOSS) letter(@Id() id: string) { return this.schemes.view(id); }
+  @Get('scheme-letters/:id/file') @Roles(...BOSS) @Header('Cache-Control', 'no-store') letterFile(@Id() id: string) { return this.schemes.file(id); }
+  @Post('scheme-letters/:id/apply') @Roles(...BOSS) useLetter(@CurrentUser() u: User, @Id() id: string, @Body() d: D.ApplyLetterDto) { return this.schemes.apply(u, id, d); }
   @Get('missing') @Roles(...BOSS) missing() { return this.catalog.missing(); }
   @Get('settings') @Roles(...BOSS) getSettings() { return this.settings.get(); }
   @Patch('settings') @Roles(...BOSS) setSettings(@CurrentUser() u: User, @Body() d: D.SettingsDto) { return this.settings.update(u.id, d.values); }
