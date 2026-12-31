@@ -35,7 +35,7 @@
 1. Sign in as `OWNER_01`. Change the password: press your name at the top.
 2. **Settings:** dealer name, address, GST number, bank details, terms. Check the money rules with your CA, above all TCS.
 3. **Upload lists.** Choose an Excel file. The app reads the headings, finds the lists it knows and uploads them in the right order. **Excel files to fill** on the same screen are made from the lists now in the app: model, fuel, variant, year, colour, status, job and senior are chosen from dropdowns that depend on each other. Only the price list file can add a new variant or colour, and Excel asks before it accepts one.
-   1. Price list, with colours, accessories, coatings and loan banks as further sheets. The columns are the dealer's own (`YEAR`, `PPL`, `Fuel`, `Variant`, `ESP`, `CONSUMER`, `RTO`, `Insurance`, `EW 1 Year` and so on). Blank, 0 and ₹1 mean "not available". Extra columns named `Discount: ...`, `Charge: ...` or `Optional: ...` appear in quotations by that name.
+   1. Price list, with colours, accessories, coatings and loan banks as further sheets. The columns are the dealer's own (`YEAR`, `PPL`, `Fuel`, `Variant`, `ESP`, `CONSUMER`, `RTO`, `Insurance`, `EW 1 Year` and so on). 0 and ₹1 mean "not available"; so does an empty cell for a new car. Extra columns named `Discount: ...`, `Charge: ...` or `Optional: ...` appear in quotations by that name.
    2. Stock. Tata's DealerStock sheet works unchanged: Allocated comes in as Blocked, In Transit as on the way. Names are matched to the price list.
    3. Staff, with seniors above their teams.
    4. Dealer details, or type them in Settings.
@@ -45,7 +45,11 @@
    - The DEMO tab: test drive cars, down to the line SOLD.
    - The app asks for the year of the cars, because the price tab does not say it.
 
-   Tick **Stop quoting cars that are not in this file** when the file is the complete new price list. Rows with problems are listed; the rest go in.
+   **Update or Replace** is asked at every upload of prices, stock, colours, accessories, coatings or banks.
+   - **Update** adds what is new and changes what is in the file. Nothing is removed, and an empty cell keeps the old value. To take an amount away, write 0. An empty customer name in the STOCK tab still means that the car is free.
+   - **Replace** also removes what is not in the file. Allotted cars, demo cars, staff, enquiries and dealer details are never removed. If a row has a problem, nothing is removed.
+
+   Several files can be chosen together. Rows with problems are listed; the rest go in. **Missing data** on the same screen lists what still has to be filled in: cars without a price, scheme, limit or colour, jobs with nobody, people without a senior and empty dealer details.
 4. **Discount limits:** `Sales Limit`, `TL Limit` and `Manager Limit` in the price list set the most each post may give on each car (`CA_Cap`, `TL_Cap` and `AddDiscLim` in the old sheet). A car with no limit uses the limit in the person's **Staff** record, which starts at 0: always ask.
 5. On each phone, open the address in Chrome and choose **Add to Home screen**.
 
@@ -56,6 +60,8 @@
 - Additional discount and SSS together are compared with the limit. The scrap certificate (Safari, Harrier) and the corporate offer (EV) lower that limit. The app never sends the limits or the dealer margin to a phone.
 - TRC is charged only if switched on in Settings.
 - The dashboard has **New quotation** for everyone who sells, the owner included. The owner and GM choose who looks after the customer: **Me** (no salesperson is told) or a salesperson. After a trial, mark the enquiry lost with the reason Test.
+- **Records:** the owner's and GM's dashboard shows the latest quotations of everyone. **Quotations**, tab **All records**, has every version, also of booked and lost customers.
+- **Link for staff:** `https://<address>/#/leads/new/quote` opens a new quotation after sign-in. The owner's dashboard has a button to copy it. Each person signs in with their own Login ID, so every record has a name.
 - **Change quotation** makes a new version with the same choices. The colour can wait until booking.
 - **Customer details** fills PAN, address and so on for the quotation, proforma invoice and booking form. The proforma opens only when the discount is approved.
 
