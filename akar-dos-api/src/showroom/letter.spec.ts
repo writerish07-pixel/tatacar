@@ -1,5 +1,5 @@
 import { madeUpLetter } from '../../test/letter-fixture';
-import { assign, type Car, closeness, schemeLines, wanted } from './letter.match';
+import { assign, type Car, clarify, closeness, schemeLines, wanted } from './letter.match';
 import { LetterError, readLetter } from './letter.reader';
 import { calculateQuote } from './pricing.engine';
 
@@ -101,6 +101,36 @@ describe('Scheme letter', () => {
       { model: 'Punch', fuel: 'Petrol', variant: 'Pure' },
     ];
     expect(ice.map((c) => closeness(wanted('Punch Outgoing', 'Punch Outgoing', false), c, ice) >= 0)).toEqual([false, true, false, true]);
+  });
+
+  it('asks when the price list leaves out a fact that changes the offer', () => {
+    const rows = [
+      { key: 'lr', model: 'Punch EV Outgoing', cars: 'All LR', amounts: [], max: 145000, addsUp: true, onlyOne: false },
+      { key: 'mr', model: 'Punch EV Outgoing', cars: 'All MR (Except Smart & Smart+)', amounts: [], max: 125000, addsUp: true, onlyOne: false },
+      { key: 'smart', model: 'Punch EV Outgoing', cars: 'Smart Variants', amounts: [], max: 95000, addsUp: true, onlyOne: false },
+      { key: '63', model: 'Sierra EV', cars: 'Sierra EV 63', amounts: [], max: 0, addsUp: true, onlyOne: false },
+      { key: '75', model: 'Sierra EV', cars: 'Sierra EV 75', amounts: [], max: 70000, addsUp: true, onlyOne: false },
+      { key: 'xt', model: 'Tiago EV Outgoing', cars: 'Tiago EV LR XT', amounts: [], max: 145000, addsUp: true, onlyOne: false },
+      { key: 'mrtiago', model: 'Tiago EV Outgoing', cars: 'Tiago EV MR All', amounts: [], max: 65000, addsUp: true, onlyOne: false },
+    ];
+    const punch = { model: 'Punch', fuel: 'Electric', variant: 'Adventure', modelYear: 2026 };
+    const asked = clarify(rows, punch, [punch], true);
+    expect(asked?.choices.sort()).toEqual(['', 'lr', 'mr']);
+    expect(asked?.reason).toContain('outgoing car or the 2026 car');
+    expect(asked?.reason).toContain('medium range or long range');
+    expect(clarify(rows, { model: 'Punch', fuel: 'Electric', variant: 'Smart', modelYear: 2026 }, [], true)?.reason).toContain('outgoing car or the 2026 car');
+    expect(clarify(rows, { model: 'Punch', fuel: 'Electric', variant: 'Adventure LR', modelYear: 2026 }, [], true)).toBeNull();
+    expect(clarify(rows, { model: 'Punch', fuel: 'Electric', variant: 'Adventure 40', modelYear: 2026 }, [], true)).toBeNull();
+    expect(clarify(rows, { model: 'Sierra', fuel: 'Electric', variant: 'Adventure' }, [], true)?.choices.sort()).toEqual(['63', '75']);
+    expect(clarify(rows, { model: 'Sierra', fuel: 'Electric', variant: 'Pure' }, [], true)).toBeNull();
+    expect(clarify(rows, { model: 'Tiago', fuel: 'Electric', variant: 'XT' }, [], true)?.choices.sort()).toEqual(['mrtiago', 'xt']);
+    expect(clarify(rows, { model: 'Tiago', fuel: 'Electric', variant: 'XE' }, [], true)).toBeNull();
+    const petrol = [
+      { key: 'mt', model: 'Nexon', cars: 'Nexon Petrol Manual Transmission (Smart+)', amounts: [], max: 10000, addsUp: true, onlyOne: false },
+      { key: 'rest', model: 'Nexon', cars: 'Remaining All PLs of Nexon Petrol', amounts: [], max: 20000, addsUp: true, onlyOne: false },
+    ];
+    expect(clarify(petrol, { model: 'Nexon', fuel: 'Petrol', variant: 'Smart+' }, [], false)?.choices.sort()).toEqual(['mt', 'rest']);
+    expect(clarify(petrol, { model: 'Nexon', fuel: 'Petrol', variant: 'Smart+ MT' }, [], false)).toBeNull();
   });
 
   it('gives lines a quotation can use', () => {
