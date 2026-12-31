@@ -5,7 +5,7 @@
 | **Document ID** | AKAR-DOS-STATUS |
 | **Owner** | Principal Software Architect |
 | **Status** | Living — updated every milestone |
-| **Last Updated** | 2026-12-30 |
+| **Last Updated** | 2026-12-31 |
 | **Current Milestone** | **Showroom flow, enquiry to delivery (built, not yet used by the dealership)** |
 
 > Tracks what is built vs pending against the plan in `02_FINAL_IMPLEMENTATION_PLAN.md`.
@@ -15,6 +15,8 @@
 **Built:** enquiries and follow-ups, test drives with waiting list, quotations found by mobile, bookings with uploaded papers, discount approval by limit, payment proof, a dashboard for each desk, two-person payments, first-come car allotment, accessories, loan, inspection, invoice and policy numbers, registration, no-dues by every desk, gate pass, feedback, cancellation and refund, customer checks, unclaimed bank money, late-work alerts, Excel upload, reports, staff and settings.
 
 **Quotation phase (2026-12-31):** the dealer's full price sheet (schemes, registration types, insurance add-ons, warranty, coating, loan and EMI), limits per car and post, printed quotation, proforma invoice and booking form, upload of the dealer's own workbooks, Excel files with dependent dropdowns made from the live lists.
+
+**Stock sheet (2026-12-31):** the showroom's own STOCK SHEET workbook uploads as it is: the price tab, the STOCK tab with cars held for a customer, and the DEMO tab. See `14_SETUP_AND_USE.md`.
 
 **Not built:**
 

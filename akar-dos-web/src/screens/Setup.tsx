@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import readXlsxFile from 'read-excel-file/universal-single-thread';
+import { strFromU8, unzipSync } from 'fflate';
 import { get, patch, post, type Role } from '../api';
 import { ActionForm, Field, Loader, Page, Problem, Sheet, Tag, text, useAction, useLoad, useUser, roleName } from '../ui';
 
@@ -85,7 +86,7 @@ const KINDS: Kind[] = [
   { value: 'coatings', label: 'Coatings', help: 'Ceramic, Teflon and so on, with the price.', match: (has) => has('vas', 'coating') && has('amount', 'price') },
   { value: 'banks', label: 'Loan banks', help: 'Banks for loans through the showroom.', match: (has, n) => n <= 2 && has('hpn', 'bank') },
   { value: 'details', label: 'Dealer details', help: 'Address, GST number, bank account and terms for the printed papers.', match: (has) => has('setting') && has('value') },
-  { value: 'stock', label: 'Stock', help: "Your cars by chassis number. Tata's DealerStock sheet works as it is.", full: 'Block cars that are not in this file', match: (has) => has('chasisno', 'chassisno', 'vin', 'chassisnumber') && has('variant', 'productline') && !has('region', 'dealercode') },
+  { value: 'stock', label: 'Stock', help: "Your cars by chassis number. Your STOCK and DEMO tabs and Tata's DealerStock sheet work as they are. A car with a customer's name is blocked.", full: 'Remove cars that are not in this file (allotted cars stay)', match: (has) => has('chasisno', 'chassisno', 'chassis', 'vin', 'chassisnumber') && has('variant', 'productline') && !has('region', 'dealercode') },
   { value: 'staff', label: 'Staff', help: 'Logins, jobs and who reports to whom. Seniors first.', match: (has) => has('loginid', 'salesteamid') && has('role') },
   { value: 'leads', label: 'Enquiries', help: 'Customers to follow up. Without a salesperson they are shared out in turn.', match: (has) => has('mobile') && has('name', 'customername') && has('model') && has('fuel') },
 ];
@@ -125,29 +126,79 @@ function parseCsv(input: string): string[][] {
   rows[rows.length - 1].push(cell);
   return rows;
 }
-interface FoundSheet { name: string; kind: Kind | null; rows: Array<Record<string, Cell>>; headAt: number }
+interface FoundSheet { name: string; kind: Kind | null; rows: Array<Record<string, Cell>>; /** Row numbers in Excel. */ lines: number[]; /** Demo cars only: never the whole stock. */ part?: boolean; /** The dealer's own tab, which always holds everything. */ whole?: boolean; /** Set when the sheet does not say the year of its cars. */ year?: number }
 const plain = (v: unknown) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
-const cell = (v: unknown): Cell => (v instanceof Date ? v.toISOString().slice(0, 10) : typeof v === 'number' || typeof v === 'boolean' ? v : v === null || v === undefined ? null : String(v));
+const cell = (v: unknown): Cell => (v instanceof Date ? (Number.isNaN(v.getTime()) ? null : v.toISOString().slice(0, 10)) : typeof v === 'number' || typeof v === 'boolean' ? v : v === null || v === undefined ? null : String(v));
 
-/** Reads every sheet and tells what each one is from its headings, which may be in any of the first five rows. */
+/** Hidden tabs are old copies: last month's stock, closed reports. */
+async function hiddenSheets(file: File): Promise<Set<string>> {
+  const book = unzipSync(new Uint8Array(await file.arrayBuffer()), { filter: (f) => f.name === 'xl/workbook.xml' })['xl/workbook.xml'];
+  if (!book) return new Set();
+  const xml = new DOMParser().parseFromString(strFromU8(book), 'application/xml');
+  return new Set([...xml.getElementsByTagNameNS('*', 'sheet')].filter((s) => /hidden/i.test(s.getAttribute('state') ?? '')).map((s) => s.getAttribute('name') ?? ''));
+}
+
+/** The showroom's price tab: a block for each model, each with its own headings, a date above it and notes below. */
+const isPriceTab = (keys: Set<string>) => keys.has('esp') && !keys.has('year') && ['rto', 'rtototal'].some((k) => keys.has(k)) && ['variant', 'pl', 'model'].some((k) => keys.has(k));
+function headings(row: unknown[]): string[] {
+  const heads = row.map((h) => String(h ?? '').replace(/\s+/g, ' ').trim());
+  const keys = new Set(heads.map(plain));
+  if (!isPriceTab(keys) || keys.has('variant') || keys.has('pl')) return heads;
+  return heads.map((h) => (plain(h) === 'model' ? 'Variant' : h));
+}
+
+/** Reads every sheet and tells what each one is from its headings. Headings may come again further down, in another order. */
 async function readSheets(file: File): Promise<FoundSheet[]> {
   if (!/\.(csv|xlsx)$/i.test(file.name)) throw new Error('Choose an Excel (.xlsx) or CSV file. Save an old .xls file as .xlsx first.');
-  const sheets = /\.csv$/i.test(file.name)
+  const csv = /\.csv$/i.test(file.name);
+  const hidden = csv ? new Set<string>() : await hiddenSheets(file);
+  const sheets = csv
     ? [{ sheet: file.name, data: parseCsv(await file.text()) as unknown[][] }]
     : ((await readXlsxFile(file)) as unknown as Array<{ sheet: string; data: unknown[][] }>);
-  return sheets.map(({ sheet, data }) => {
-    for (let at = 0; at < Math.min(5, data.length); at++) {
-      const heads = data[at].map((h) => String(h ?? '').trim());
-      const keys = new Set(heads.map(plain).filter(Boolean));
-      const kind = KINDS.find((k) => k.match((...names) => names.some((n) => keys.has(n)), keys.size));
-      if (!kind) continue;
-      const rows = data.slice(at + 1).map((r) => Object.fromEntries(heads.map((n, i) => [n, cell(r[i])] as const).filter(([n]) => n)));
-      while (rows.length && Object.values(rows[rows.length - 1]).every((v) => v === null || v === '')) rows.pop();
-      return { name: sheet, kind, rows, headAt: at };
+  const kindOf = (heads: string[]): Kind | null => {
+    const keys = new Set(heads.map(plain).filter(Boolean));
+    if (keys.size < 2 && !keys.has('hpn') && !keys.has('bank')) return null;
+    return (isPriceTab(keys) ? KINDS[0] : KINDS.find((k) => k.match((...names) => names.some((n) => keys.has(n)), keys.size))) ?? null;
+  };
+  const found = sheets.filter(({ sheet }) => !hidden.has(sheet)).map(({ sheet, data }): FoundSheet => {
+    const at = data.slice(0, 5).findIndex((r) => kindOf(headings(r)));
+    if (at < 0) return { name: sheet, kind: null, rows: [], lines: [] };
+    let heads = headings(data[at]);
+    const kind = kindOf(heads)!;
+    const priceTab = isPriceTab(new Set(heads.map(plain)));
+    const demo = kind.value === 'stock' && heads.some((h) => plain(h) === 'demodiscount');
+    const rows: FoundSheet['rows'] = [];
+    const lines: number[] = [];
+    let year: number | undefined;
+    for (const r of data.slice(0, at)) year = yearIn(r) ?? year;
+    for (let i = at + 1; i < data.length; i++) {
+      const again = data[i].filter((c) => typeof c === 'string').length > 1 ? headings(data[i]) : [];
+      if (again.length && kindOf(again) === kind && priceTab === isPriceTab(new Set(again.map(plain))) && (priceTab || again.filter((h) => heads.some((x) => plain(x) === plain(h) && h)).length >= Math.min(4, heads.filter(Boolean).length))) {
+        // A heading left empty further down keeps its name from above, or a promised car would look free.
+        const above = heads;
+        heads = again.map((h, k) => h || (!priceTab && above[k] && !again.some((x) => plain(x) === plain(above[k])) ? above[k] : ''));
+        continue;
+      }
+      if (demo && data[i].some((c) => /^sold$/i.test(String(c ?? '').trim())) && data[i].filter((c) => c !== null && c !== '').length < 4) break;
+      if (data[i].every((c) => c === null || c === undefined || String(c).trim() === '')) continue;
+      const row = Object.fromEntries(heads.map((n, k) => [n, cell(data[i][k])] as const).filter(([n]) => n));
+      if (priceTab && !(Number(row.ESP) > 0)) { year = yearIn(data[i]) ?? year; continue; }
+      if (kind.value === 'stock' && !Object.entries(row).some(([k, v]) => /^(chas+is|vin)/.test(plain(k)) && v && !(demo && /\s/.test(String(v))))) continue;
+      if (demo) {
+        // The tab has two status columns of its own.
+        for (const k of Object.keys(row)) if (plain(k) === 'status') delete row[k];
+        row.Status = 'Demo';
+      }
+      rows.push(row);
+      lines.push(i + 1);
     }
-    return { name: sheet, kind: null, rows: [], headAt: 0 };
+    return { name: sheet, kind, rows, lines, part: demo, whole: priceTab || (kind.value === 'stock' && !demo && heads.some((h) => plain(h) === 'customername')), ...(priceTab ? { year: year ?? new Date().getFullYear() } : {}) };
   });
+  return [...found, ...[...hidden].map((name): FoundSheet => ({ name, kind: null, rows: [], lines: [] }))];
 }
+const labelOf = (s: FoundSheet) => (s.part ? 'Demo cars' : s.kind!.label);
+/** The year in a title such as "CURVV (01/12/2026)". */
+const yearIn = (row: unknown[]): number | undefined => Number(row.map((c) => /\(\s*\d{1,2}\/\d{1,2}\/(20\d\d)\s*\)/.exec(String(c ?? ''))?.[1]).find(Boolean)) || undefined;
 
 interface Result { added: number; updated: number; errors: Array<{ row: number; message: string }>; notes: string[] }
 export function Imports() {
@@ -164,7 +215,7 @@ export function Imports() {
   return (
     <Page title="Upload lists">
       <section className="card">
-        <Field label="Excel or CSV file" hint="Your own workbook works too. The app reads the headings and picks the sheets it can use."><input type="file" accept=".xlsx,.csv" onChange={(e) => { const f = e.target.files?.[0]; setSheets(null); setResults([]); setOff([]); setFull([]); if (f) void act.run(async () => setSheets(await readSheets(f))); }} /></Field>
+        <Field label="Excel or CSV file" hint="Your own STOCK SHEET workbook works too. The app reads the headings, picks the tabs it can use and leaves out hidden tabs."><input type="file" accept=".xlsx,.csv" onChange={(e) => { const f = e.target.files?.[0]; setSheets(null); setResults([]); setOff([]); setFull([]); if (f) void act.run(async () => { const found = await readSheets(f); setSheets(found); setFull(found.filter((s) => s.whole).map((s) => s.name)); }); }} /></Field>
         <Problem text={act.error} />
         {act.busy && !sheets ? <p role="status">Reading the file…</p> : null}
         {sheets && known.length === 0 ? <p className="notice">No sheet in this file has the headings of a list. Use the files below.</p> : null}
@@ -173,30 +224,31 @@ export function Imports() {
             <div className="checks">
               {known.map((s) => (
                 <div key={s.name}>
-                  <label className="check"><input type="checkbox" checked={!off.includes(s.name)} onChange={(e) => setOff(flip(off, s.name, !e.target.checked))} /><span>{s.kind!.label}<small>Sheet {s.name}, {s.rows.length} rows</small></span></label>
-                  {s.kind!.full && !off.includes(s.name) ? <label className="check inner"><input type="checkbox" checked={full.includes(s.name)} onChange={(e) => setFull(flip(full, s.name, e.target.checked))} /><span>{s.kind!.full}</span></label> : null}
+                  <label className="check"><input type="checkbox" checked={!off.includes(s.name)} onChange={(e) => setOff(flip(off, s.name, !e.target.checked))} /><span>{labelOf(s)}<small>Sheet {s.name}, {s.rows.length} rows</small></span></label>
+                  {s.year && !off.includes(s.name) ? <Field label="Year these cars were made"><input type="number" min={2020} max={2100} value={s.year} onChange={(e) => setSheets(sheets!.map((x) => (x === s ? { ...x, year: Number(e.target.value) } : x)))} /></Field> : null}
+                  {s.kind!.full && !s.part && !off.includes(s.name) ? <label className="check inner"><input type="checkbox" checked={full.includes(s.name)} onChange={(e) => setFull(flip(full, s.name, e.target.checked))} /><span>{s.kind!.full}</span></label> : null}
                 </div>
               ))}
             </div>
-            {sheets!.length > known.length ? <p className="muted">Not used: {sheets!.filter((s) => !known.includes(s)).map((s) => s.name).join(', ')}</p> : null}
+            {sheets!.length > known.length ? <p className="muted">Not used, or hidden: {sheets!.filter((s) => !known.includes(s)).map((s) => s.name).join(', ')}</p> : null}
             <button className="btn main" disabled={act.busy || chosen.length === 0} onClick={() => void act.run(async () => {
               setResults([]);
               const big = chosen.find((s) => s.rows.length > 5000);
               if (big) throw new Error(`Sheet ${big.name} has more than 5,000 rows. Split it into two files.`);
               for (const sheet of chosen) {
-                setDoing(sheet.kind!.label);
-                const result = await post<Result>(`/import/${sheet.kind!.value}`, { rows: sheet.rows, full: full.includes(sheet.name) });
+                setDoing(labelOf(sheet));
+                const result = await post<Result>(`/import/${sheet.kind!.value}`, { rows: sheet.year ? sheet.rows.map((row) => ({ ...row, Year: sheet.year! })) : sheet.rows, full: full.includes(sheet.name) });
                 setResults((r) => [...r, { sheet, result }]);
               }
-            }).finally(() => setDoing(''))}>{act.busy ? `Uploading ${doing.toLowerCase()}…` : `Upload ${chosen.map((s) => s.kind!.label.toLowerCase()).join(', ')}`}</button>
+            }).finally(() => setDoing(''))}>{act.busy ? `Uploading ${doing.toLowerCase()}…` : `Upload ${chosen.map((s) => labelOf(s).toLowerCase()).join(', ')}`}</button>
           </>
         ) : null}
         <div role="status">
           {results.map(({ sheet, result }) => (
             <div key={sheet.name} className="upload-result">
-              <p><b>{sheet.kind!.label}: {result.added} added, {result.updated} updated{result.errors.length ? `, ${result.errors.length} not taken` : ''}.</b></p>
+              <p><b>{labelOf(sheet)}: {result.added} added, {result.updated} updated{result.errors.length ? `, ${result.errors.length} not taken` : ''}.</b></p>
               {result.notes.map((n) => <p className="muted" key={n}>{n}</p>)}
-              {result.errors.length ? <div className="scroll"><table className="data"><thead><tr><th>Row</th><th>Problem</th></tr></thead><tbody>{result.errors.slice(0, 200).map((e) => <tr key={e.row}><td>{e.row + sheet.headAt}</td><td>{e.message}</td></tr>)}</tbody></table></div> : null}
+              {result.errors.length ? <div className="scroll"><table className="data"><thead><tr><th>Row</th><th>Problem</th></tr></thead><tbody>{result.errors.slice(0, 200).map((e) => <tr key={e.row}><td>{sheet.lines[e.row - 2]}</td><td>{e.message}</td></tr>)}</tbody></table></div> : null}
             </div>
           ))}
         </div>

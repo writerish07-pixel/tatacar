@@ -1,10 +1,10 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
-import { Prisma, UserRole, type VehicleType } from '@prisma/client';
+import { Prisma, UserRole, type UnitStatus, type VehicleType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { PasswordService } from '../auth/password.service';
 import { lineOf, placeUnder } from '../common/reporting';
 import type { AuthenticatedUser } from '../common/types';
-import { coatingLines, colourName, modelName, PRICE_COLUMNS, variantKey } from './pricing.columns';
+import { carModel, coatingLines, colourName, fuelFrom, fuelName, modelName, PRICE_COLUMNS, RTO_SCRAP, variantKey, variantName } from './pricing.columns';
 import type { PriceLine } from './pricing.engine';
 import { BookingsService, listOf } from './bookings.service';
 import { LeadsService } from './leads.service';
@@ -25,8 +25,16 @@ export interface ImportResult {
 
 const MODEL = ['model', 'modelname', 'ppl'];
 const FUEL = ['fuel', 'fueltype'];
-const VARIANT = ['variant', 'varient', 'productline'];
+const VARIANT = ['variant', 'varient', 'productline', 'pl'];
 const firstWord = (s: string): string => s.trim().toLowerCase().split(/\s+/)[0];
+const byCar = (model: string, fuel: string, variant: string): string => `${carModel(model, fuel)}|${fuel}|${variantKey(variant)}`.toLowerCase();
+/** Road tax is a quarter less with a scrap certificate, on every car of the dealer's list. */
+const SCRAP_SHARE = 0.75;
+/** What the dealer's own stock sheet says about a promise: a customer, a salesperson or a remark. */
+const heldBy = (r: RowReader): string | null => {
+  const [customer, by, remark] = [r.text('customername'), r.text('caname'), r.text('dateofbooking', 'heldfor')].map((t) => (/[a-z0-9]/i.test(t) ? t.replace(/^(\d{4}-\d\d-\d\d).*/, '$1') : ''));
+  return [customer, by ? `by ${by}` : '', remark].filter(Boolean).join(', ').slice(0, 200) || null;
+};
 const colourList = (s: string): string[] => [...new Map(s.split(/[,;|/]/).map((c) => c.trim()).filter(Boolean).map(colourName).map((c) => [c.toLowerCase(), c])).values()];
 
 /** What one upload remembers from row to row. */
@@ -37,7 +45,7 @@ class Upload {
   readonly banks: string[] = [];
   readonly coatings: string[] = [];
   readonly details: Record<string, string> = {};
-  prices: Array<{ id: string; model: string; fuel: string; variant: string; modelYear: number }> = [];
+  prices: Array<{ id: string; model: string; fuel: string; variant: string; modelYear: number; lines?: Prisma.JsonValue }> = [];
   private readonly byNote = new Map<string, string[]>();
 
   note(problem: string, what: string): void {
@@ -94,7 +102,9 @@ class RowReader {
     return n;
   }
   year(): number {
-    const y = this.number('Year', 'year', 'modelyear', 'mfgyear', 'my', 'manufacturingyr', 'manufacturingyear');
+    // "MFG 2026", or only the date the car was made.
+    const names = ['year', 'modelyear', 'mfgyear', 'my', 'manufacturingyr', 'manufacturingyear', 'mfgyr', 'manufacturingdate'];
+    const y = Number(/(?<!\d)20\d\d(?!\d)/.exec(this.need('Year', ...names))?.[0]);
     if (!Number.isInteger(y) || y < 2000 || y > 2100) throw new RowError('Year is not valid');
     return y;
   }
@@ -179,7 +189,9 @@ export class CatalogService {
     return [...byKey.values()].sort((x, y) => x.model.localeCompare(y.model) || x.fuel.localeCompare(y.fuel));
   }
 
-  async stock() {
+  /** Customer names in the dealer's sheet are for the seniors; a salesperson sees that the car is held. */
+  async stock(role: UserRole) {
+    const senior = ['OWNER', 'GM', 'EV_MANAGER', 'PV_MANAGER', 'TL'].includes(role);
     const units = await this.prisma.inventoryUnit.findMany({
       where: { status: { not: 'DELIVERED' } },
       orderBy: { stockDate: 'asc' },
@@ -190,7 +202,7 @@ export class CatalogService {
       orderBy: { queuedAt: 'asc' },
       select: { id: true, number: true, model: true, fuel: true, variant: true, colour: true, modelYear: true, queuedAt: true, lead: { select: { name: true } } },
     });
-    return { units, waiting };
+    return { units: units.map((u) => (senior ? u : { ...u, heldFor: u.heldFor ? 'a customer' : null, oldStockSupport: null })), waiting };
   }
 
   async setUnitStatus(actor: AuthenticatedUser, id: string, status: 'AVAILABLE' | 'DEMO' | 'TRANSIT' | 'BLOCKED', reason: string) {
@@ -198,7 +210,7 @@ export class CatalogService {
       await this.bookings.lockQueue(w.tx);
       const changed = await w.tx.inventoryUnit.updateMany({
         where: { id, status: { in: ['AVAILABLE', 'DEMO', 'TRANSIT', 'BLOCKED'] } },
-        data: { status },
+        data: { status, ...(status === 'BLOCKED' ? {} : { heldFor: null }) },
       });
       if (changed.count === 0) throw new BadRequestException('This car is allotted or delivered. Cancel or change the booking first.');
       await w.record('stock.status', 'inventory_unit', id, { status }, reason);
@@ -217,6 +229,7 @@ export class CatalogService {
     const list = new Upload();
     if (kind === 'prices') for (const raw of rows) list.models.add(firstWord(new RowReader(raw).text(...MODEL)));
     if (kind === 'stock' || kind === 'colours') list.prices = await this.prisma.priceListItem.findMany({ where: { active: true }, select: { id: true, model: true, fuel: true, variant: true, modelYear: true } });
+    if (kind === 'prices') list.prices = await this.prisma.priceListItem.findMany({ select: { id: true, model: true, fuel: true, variant: true, modelYear: true, lines: true } });
     for (const [i, raw] of rows.entries()) {
       if (Object.values(raw).every((v) => v === null || v === undefined || String(v).trim() === '')) continue;
       try {
@@ -241,10 +254,20 @@ export class CatalogService {
     return result;
   }
 
-  private async stockRow(_actor: AuthenticatedUser, r: RowReader, list: Upload): Promise<'added' | 'updated'> {
+  private async stockRow(_actor: AuthenticatedUser, r: RowReader, list: Upload): Promise<'added' | 'updated' | null> {
+    // Billed but not delivered: no longer the showroom's to sell.
+    if (['mfgyr', 'tminvoicedate', 'physicalstatus', 'status'].some((n) => /^bbnd$/i.test(r.text(n)))) {
+      list.note('billed but not delivered (BBND), not taken into stock', r.text(...VARIANT));
+      return null;
+    }
     const vin = r.need('Chassis number', 'vin', 'chassisno', 'chassisnumber', 'chassis', 'vinno', 'chasisno').toUpperCase().replace(/\s/g, '');
     if (!/^[A-Z0-9]{6,20}$/.test(vin)) throw new RowError('Chassis number is not valid');
-    const fuel = r.need('Fuel', ...FUEL);
+    const variant = r.need('Variant', ...VARIANT);
+    const engine = r.text('engineno', 'enginenumber').toUpperCase();
+    const wrote = r.text('parentproductline', ...MODEL) || variant;
+    const known = r.text(...FUEL) ? fuelName(r.text(...FUEL)) : list.prices.find((p) => variantKey(p.variant) === variantKey(variant) && firstWord(p.model) === firstWord(wrote))?.fuel;
+    const fuel = known ?? fuelFrom(variant, engine);
+    if (!fuel) throw new RowError('Fuel is missing, and the variant is not in the price list');
     const given = r.text('status', 'stockstatus').toUpperCase().replace(/[\s-]/g, '_');
     const map: Record<string, 'AVAILABLE' | 'DEMO' | 'TRANSIT' | 'BLOCKED'> = {
       '': 'AVAILABLE', AVAILABLE: 'AVAILABLE', FREE: 'AVAILABLE', IN_YARD: 'AVAILABLE', DEMO: 'DEMO', TRANSIT: 'TRANSIT', IN_TRANSIT: 'TRANSIT', BLOCKED: 'BLOCKED',
@@ -253,13 +276,22 @@ export class CatalogService {
     };
     if (!map[given]) throw new RowError('Status must be Available, Demo, Transit or Blocked');
     const onTheWay = /transit/i.test(r.text('physicalstatus'));
-    const status = map[given] === 'AVAILABLE' && onTheWay ? 'TRANSIT' : map[given];
+    const tellsHeld = r.has('customername', 'caname', 'heldfor');
+    const heldFor = heldBy(r);
+    const status = map[given] !== 'AVAILABLE' ? map[given] : heldFor ? 'BLOCKED' : onTheWay ? 'TRANSIT' : 'AVAILABLE';
     const modelYear = r.year();
-    const written = { model: modelName(r.need('Model', ...MODEL)), variant: r.need('Variant', ...VARIANT) };
+    const written = { model: carModel(wrote, fuel), variant };
+    const fuelOfEngine = fuelFrom('', engine);
+    if (/^(Diesel|Petrol)$/.test(fuel) && fuelOfEngine && fuelOfEngine !== fuel) list.note(`with an engine number of another fuel. Check the sheet`, `${vin} ${variant}`);
     // The stock sheet says Nexon EV 3.0 where the price list says Nexon. The price list's name is used.
     const alike = list.prices.filter((p) => p.fuel.toLowerCase() === fuel.toLowerCase() && variantKey(p.variant) === variantKey(written.variant) && firstWord(p.model) === firstWord(written.model));
     const price = alike.find((p) => p.modelYear === modelYear && p.model.toLowerCase() === written.model.toLowerCase()) ?? alike.find((p) => p.modelYear === modelYear) ?? alike[0];
-    if (price?.modelYear !== modelYear) list.note('in stock but not in the price list, so they cannot be quoted', `${written.variant} ${modelYear}`);
+    // A test drive car that is no longer sold would only add an old model to the dropdowns.
+    if (status === 'DEMO' && r.has('demodiscount') && !list.prices.some((p) => p.model === (price?.model ?? written.model) && p.fuel === (price?.fuel ?? fuel))) {
+      list.note('demo cars of models no longer sold, not taken', variant);
+      return null;
+    }
+    if (status !== 'DEMO' && price?.modelYear !== modelYear) list.note('in stock but not in the price list, so they cannot be quoted', `${written.variant} ${modelYear}`);
     list.seen.add(vin);
     const data = {
       vehicleType: vehicleType(r, fuel),
@@ -271,7 +303,9 @@ export class CatalogService {
       stockDate: r.date('Stock date', 'stockdate', 'stockentrydate', 'date', 'receiveddate', 'tminvoicedate'),
       location: r.text('location', 'yard') || null,
       keyNumber: r.text('keynumber', 'keyno') || null,
-      ...(r.text('engineno', 'enginenumber') ? { engineNo: r.text('engineno', 'enginenumber').toUpperCase() } : {}),
+      ...(engine ? { engineNo: engine } : {}),
+      ...(tellsHeld ? { heldFor } : {}),
+      ...(r.has('ras') ? { oldStockSupport: r.amount('ras') || null } : {}),
     };
     const existing = await this.prisma.inventoryUnit.findUnique({ where: { vin } });
     if (!existing) {
@@ -285,7 +319,7 @@ export class CatalogService {
       return 'updated';
     }
     // Tata's sheet does not know which cars the showroom uses for test drives.
-    const next = existing.status === 'DEMO' && r.has('physicalstatus') && status !== 'BLOCKED' ? 'DEMO' : status;
+    const next = !tellsHeld && existing.heldFor && status !== 'DEMO' ? 'BLOCKED' : existing.status === 'DEMO' && r.has('physicalstatus') && status !== 'BLOCKED' && !heldFor ? 'DEMO' : status;
     // The update carries the old status, so a car allotted a moment ago is not freed.
     const done = await this.prisma.inventoryUnit.updateMany({ where: { vin, status: existing.status }, data: { ...data, status: next } });
     if (done.count === 0) throw new RowError(`Car ${vin} changed during the import. Import it again`);
@@ -298,8 +332,8 @@ export class CatalogService {
    * or "Optional: X" become price lines too.
    */
   private async priceRow(_actor: AuthenticatedUser, r: RowReader, list: Upload): Promise<'added' | 'updated'> {
-    const fuel = r.need('Fuel', ...FUEL);
-    const found: PriceLine[] = PRICE_COLUMNS.flatMap(({ names, ...line }) => {
+    const fuel = fuelName(r.need('Fuel', ...FUEL));
+    const inFile: PriceLine[] = PRICE_COLUMNS.flatMap(({ names, ...line }) => {
       const amount = r.amount(...names);
       return amount ? [{ ...line, amount }] : [];
     });
@@ -309,8 +343,17 @@ export class CatalogService {
       const amount = Number(String(value).replace(/[₹,\s]/g, ''));
       if (!Number.isFinite(amount) || amount < 0) throw new RowError(`${header} is not a number`);
       const kind = m[1].toLowerCase();
-      if (amount > 0) found.push({ code: `${kind}:${m[2]}`.toUpperCase(), label: m[2], kind: kind === 'discount' ? 'DISCOUNT' : 'CHARGE', amount, optional: kind !== 'charge' });
+      if (amount > 0) inFile.push({ code: `${kind}:${m[2]}`.toUpperCase(), label: m[2], kind: kind === 'discount' ? 'DISCOUNT' : 'CHARGE', amount, optional: kind !== 'charge' });
     }
+    const exShowroom = r.number('Ex-showroom price', 'exshowroom', 'exshowroomprice', 'esp');
+    if (exShowroom <= 0) throw new RowError('Ex-showroom price must be more than zero');
+    const variant = variantName(r.need('Variant', ...VARIANT));
+    const wrote = r.text(...MODEL) || variant.split(/[\s\d]/)[0];
+    const key = { model: carModel(wrote, fuel), fuel, variant, modelYear: r.year() };
+    const alike = list.prices.filter((p) => byCar(p.model, fuelName(p.fuel), p.variant) === byCar(key.model, fuel, variant));
+    const existing = alike.find((p) => p.modelYear === key.modelYear);
+    const found = this.withKeptLines(r, inFile, existing, alike[0], list, key);
+
     const lines = found.flatMap((l) => {
       if (!l.needs) return [l];
       const needs = l.needs.filter((n) => found.some((x) => x.code === n));
@@ -319,9 +362,6 @@ export class CatalogService {
       return l.kind === 'DISCOUNT' ? [{ ...l, needs: undefined }] : [];
     });
 
-    const exShowroom = r.number('Ex-showroom price', 'exshowroom', 'exshowroomprice', 'esp');
-    if (exShowroom <= 0) throw new RowError('Ex-showroom price must be more than zero');
-    const key = { model: modelName(r.need('Model', ...MODEL)), fuel, variant: r.need('Variant', ...VARIANT), modelYear: r.year() };
     const other = [...list.models].find((m) => m !== firstWord(key.model) && m === firstWord(key.variant));
     if (other) throw new RowError(`${key.variant} is written under ${key.model}. Correct the model`);
     const colours = colourList(r.text('colours', 'colors', 'colour', 'color'));
@@ -331,13 +371,50 @@ export class CatalogService {
       ...(colours.length > 0 ? { colours } : {}),
       ...cap('salesCap', 'saleslimit', 'cacap'), ...cap('leaderCap', 'tllimit', 'tlcap'), ...cap('managerCap', 'managerlimit', 'adddisclim'),
     };
-    const existing = await this.prisma.priceListItem.findFirst({
-      where: { model: same(key.model), fuel: same(key.fuel), variant: same(key.variant), modelYear: key.modelYear },
-    });
-    const saved = existing ? await this.prisma.priceListItem.update({ where: { id: existing.id }, data }) : await this.prisma.priceListItem.create({ data: { ...key, ...data } });
+    const saved = existing ? await this.prisma.priceListItem.update({ where: { id: existing.id }, data: { ...data, model: key.model, fuel, variant: variantName(existing.variant) } }) : await this.prisma.priceListItem.create({ data: { ...key, ...data } });
+    if (existing) Object.assign(existing, { lines: saved.lines });
+    else list.prices.push(saved);
     if (list.seen.has(saved.id)) list.note('written twice in the file. The last row was used', `${key.variant} ${key.modelYear}`);
     list.seen.add(saved.id);
     return existing ? 'updated' : 'added';
+  }
+
+  /**
+   * The showroom's monthly price sheet has only some of the columns. What it does not have
+   * is kept from before, so that a price change does not remove the schemes.
+   */
+  private withKeptLines(r: RowReader, inFile: PriceLine[], old: Upload['prices'][number] | undefined, otherYear: Upload['prices'][number] | undefined, list: Upload, key: { model: string; variant: string }): PriceLine[] {
+    const missing = PRICE_COLUMNS.filter((c) => !r.has(...c.names));
+    const linesOf = (p: Upload['prices'][number]) => p.lines as unknown as PriceLine[];
+    const found = [...inFile];
+    const add = (from: PriceLine[]) => { for (const l of from) if (!found.some((x) => x.code === l.code)) found.push(l); };
+    const at = (lines: PriceLine[], code: string) => lines.find((l) => l.code === code)?.amount ?? 0;
+
+    const dropped = missing.filter((c) => c.code !== RTO_SCRAP).map((c) => c.code);
+    // The monthly price tab has no scheme columns at all. Any other file is complete as it is.
+    if (missing.length < PRICE_COLUMNS.length - 1 && PRICE_COLUMNS.every((c) => c.kind !== 'DISCOUNT' || missing.includes(c))) {
+      const bh = found.findIndex((l) => l.code === 'RTO:BH');
+      if (bh >= 0 && found[bh].amount === at(found, 'INSURANCE')) {
+        found.splice(bh, 1);
+        list.note('with the insurance amount written as BH registration, so BH registration is not offered', key.variant);
+      }
+      if (old) add(linesOf(old).filter((l) => dropped.includes(l.code) || !PRICE_COLUMNS.some((c) => c.code === l.code)));
+      else {
+        // A new variant: a charge that is the same on every other car of this model and fuel is the same here.
+        const others = list.prices.filter((p) => p.model === key.model && fuelName(p.fuel) === fuelName(r.text(...FUEL)) && linesOf(p).length > 0).map(linesOf);
+        const shared = (others[0] ?? []).filter((l) => l.kind === 'CHARGE' && dropped.includes(l.code) && others.every((o) => at(o, l.code) === l.amount));
+        add([...(otherYear ? linesOf(otherYear).filter((l) => l.kind === 'CHARGE' && dropped.includes(l.code)) : []), ...shared]);
+        list.note('new. They have no schemes and no discount limits yet', key.variant);
+      }
+      const rto = at(inFile, 'RTO:NORMAL');
+      if (missing.some((c) => c.code === RTO_SCRAP) && rto && fuelName(r.text(...FUEL)) !== 'Electric') {
+        const { code, label, kind, optional, group } = PRICE_COLUMNS.find((c) => c.code === RTO_SCRAP)!;
+        add([{ code, label, kind, optional, group, amount: Math.round(rto * SCRAP_SHARE) }]);
+      }
+    }
+    // The order of the columns is the order on the printed quotation.
+    const place = (l: PriceLine) => { const i = PRICE_COLUMNS.findIndex((c) => c.code === l.code); return i < 0 ? PRICE_COLUMNS.length : i; };
+    return found.sort((a, b) => place(a) - place(b));
   }
 
   private async colourRow(_actor: AuthenticatedUser, r: RowReader, list: Upload): Promise<null> {
@@ -394,8 +471,10 @@ export class CatalogService {
       if (gone.count > 0) result.notes.push(`${gone.count} older cars are not in this file and can no longer be quoted.`);
     }
     if (kind === 'stock') {
-      const gone = await this.prisma.inventoryUnit.updateMany({ where: { status: { in: ['AVAILABLE', 'TRANSIT'] }, vin: { notIn: [...list.seen] } }, data: { status: 'BLOCKED' } });
-      if (gone.count > 0) result.notes.push(`${gone.count} cars are not in this file and are now blocked in Stock.`);
+      const free = { status: { in: ['AVAILABLE', 'TRANSIT', 'BLOCKED'] as UnitStatus[] }, vin: { notIn: [...list.seen] }, booking: null };
+      const gone = await this.prisma.inventoryUnit.deleteMany({ where: { ...free, testDrives: { none: {} } } });
+      const kept = await this.prisma.inventoryUnit.updateMany({ where: { ...free, status: { in: ['AVAILABLE', 'TRANSIT'] } }, data: { status: 'BLOCKED' } });
+      if (gone.count + kept.count > 0) result.notes.push(`${gone.count + kept.count} cars are not in this file and are no longer in stock.`);
     }
   }
 

@@ -37,7 +37,7 @@ export class ShowroomController {
   // Catalogue, stock and set-up
   @Get('catalog') options() { return this.catalog.options(); }
   @Get('prices/:id') @Roles(...SALES_SIDE) priceLines(@Id() id: string) { return this.catalog.priceLines(id); }
-  @Get('stock') @Roles(...SALES_SIDE, 'ACCOUNTS_MANAGER', 'PDI_MANAGER', 'TD_COORDINATOR') stock() { return this.catalog.stock(); }
+  @Get('stock') @Roles(...SALES_SIDE, 'ACCOUNTS_MANAGER', 'PDI_MANAGER', 'TD_COORDINATOR') stock(@CurrentUser() u: User) { return this.catalog.stock(u.role); }
   @Post('stock/:id/status') @Roles(...MANAGERS) unitStatus(@CurrentUser() u: User, @Id() id: string, @Body() d: D.UnitStatusDto) { return this.catalog.setUnitStatus(u, id, d.status, d.reason); }
   @Post('import/:kind') @Roles(...BOSS) import(@CurrentUser() u: User, @Param('kind') kind: string, @Body() d: D.ImportDto) {
     if (!IMPORT_KINDS.includes(kind as ImportKind)) throw new BadRequestException('Unknown list');

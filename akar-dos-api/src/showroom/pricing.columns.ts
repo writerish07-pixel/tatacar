@@ -30,12 +30,12 @@ export const PRICE_COLUMNS: Column[] = [
   discount('GRID', 'Grid', ['grid']),
   discount('RAS SUPPORT', 'RAS support', ['rassupport']),
   discount('RAS EXCHANGE/SCRAP', 'RAS exchange or scrap', ['rasexchangescrap'], { needs: [EXCHANGE, SCRAP] }),
-  charge('RTO:NORMAL', 'Registration and road tax', ['rto'], { group: 'RTO' }),
-  charge('RTO:BH', 'Registration, BH series', ['bhrto'], { group: 'RTO' }),
+  charge('RTO:NORMAL', 'Registration and road tax', ['rto', 'rtototal'], { group: 'RTO' }),
+  charge('RTO:BH', 'Registration, BH series', ['bhrto', 'bhseries'], { group: 'RTO' }),
   charge(RTO_SCRAP, 'Registration with scrap certificate', ['scraprto'], { group: 'RTO' }),
   charge(COD, 'Scrap certificate arranged by us (COD)', ['cod'], { group: 'RTO_EXTRA', needs: [RTO_SCRAP] }),
   charge(TRC, 'Temporary registration (TRC)', ['trc'], { optional: false }),
-  charge('INSURANCE', 'Insurance', ['insurance'], { group: 'INSURANCE' }),
+  charge('INSURANCE', 'Insurance', ['insurance', 'ins', 'insamt'], { group: 'INSURANCE' }),
   addOn('RSA', 'Roadside assistance', ['rsa']),
   addOn('KEY', 'Key replacement', ['keyreplacement']),
   addOn('ENGINE', 'Engine protection', ['engineprotection']),
@@ -44,9 +44,10 @@ export const PRICE_COLUMNS: Column[] = [
   addOn('CONSUMABLES', 'Consumables', ['consumables']),
   addOn('BELONGINGS', 'Personal belongings', ['personalbelongings']),
   addOn('BATTERY', 'Battery protection', ['batteryprotection']),
-  charge('WARRANTY:1', 'Extended warranty, 1 year', ['ew1year'], { group: 'WARRANTY' }),
+  charge('WARRANTY:1', 'Extended warranty, 1 year', ['ew1year', 'ewprice1yr'], { group: 'WARRANTY' }),
   charge('WARRANTY:2', 'Extended warranty, 2 years', ['ew2year', 'ew2years'], { group: 'WARRANTY' }),
   charge('WARRANTY:3', 'Extended warranty, 3 years', ['ew3year', 'ew3years'], { group: 'WARRANTY' }),
+  charge('KIT', 'Accessories kit', ['accessorieskit', 'accessories', 'accessorieskitsierrajubileekit']),
   charge('FIXED:FASTAG', 'FASTag', ['fastag', 'fasttag'], { optional: false }),
 ];
 
@@ -67,8 +68,30 @@ export function colourName(raw: string): string {
   return code ? words : words.split(' ').map((w) => (/^(dt|ev)$/i.test(w) ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1).toLowerCase())).join(' ');
 }
 
-/** PUNCH 2.0 and Punch 2.0 are one model. */
-export const modelName = (raw: string): string => (raw.trim().toUpperCase() === 'ALL' ? 'ALL' : raw.trim().replace(/\s+/g, ' ').split(' ').map((w) => (/^(ev|cng|amt|dca)$/i.test(w) ? w.toUpperCase() : /^[A-Z]{4,}$/.test(w) ? w[0] + w.slice(1).toLowerCase() : w)).join(' '));
+/** PUNCH 2.0, Punch 2.0 and Punch are one model. */
+export const modelName = (raw: string): string => (raw.trim().toUpperCase() === 'ALL' ? 'ALL' : raw.trim().replace(/\s+\d\.\d$/, '').replace(/\s+/g, ' ').split(' ').map((w) => (/^(ev|cng|amt|dca)$/i.test(w) ? w.toUpperCase() : /^[A-Z]{4,}$/.test(w) ? w[0] + w.slice(1).toLowerCase() : w)).join(' '));
+
+/** The dealer's sheets write PETROL/ETHANOL, PETROL/CNG and PURE EV. */
+export function fuelName(raw: string): string {
+  const f = raw.trim();
+  if (/cng/i.test(f)) return 'CNG';
+  if (/diesel/i.test(f)) return 'Diesel';
+  if (/electric|\bev\b/i.test(f)) return 'Electric';
+  if (/petrol/i.test(f)) return 'Petrol';
+  return f;
+}
+/** For a sheet without a fuel column and a car without a price. Empty when it is not certain. */
+export function fuelFrom(variant: string, engine: string): string {
+  if (/\bEV\b/i.test(variant)) return 'Electric';
+  if (/CNG/i.test(variant)) return 'CNG';
+  if (/^(1\.5CR|463544)/i.test(engine)) return 'Diesel';
+  return /^(REVTRN|477MPFI|1\.[25]TGDI)/i.test(engine) ? 'Petrol' : '';
+}
+/** Nexon EV 3.0, electric, is the electric Nexon. */
+export const carModel = (raw: string, fuel: string): string => modelName(modelName(raw).replace(fuel === 'Electric' ? /\s+EV(\s+Ziptron)?$/i : fuel === 'CNG' ? /\s+CNG$/i : /$^/, ''));
+
+/** SIERRA PURE AT 1.5D is Sierra Pure AT 1.5D. Short codes such as DK and ACFC stay as they are. */
+export const variantName = (raw: string): string => raw.replace(/\b(SIERRA|SAFARI|HARRIER|NEXON|PUNCH|TIAGO|TIGOR|ALTROZ|CURVV|AERIS|SMART|PURE|CREATIVE|ADVENTURE|ACCOMPLISHED|FEARLESS|EMPOWERED)\b/g, (w) => w[0] + w.slice(1).toLowerCase());
 
 /** Compares variants without spaces and signs; + matters (Pure and Pure+). */
 export const variantKey = (raw: string): string => raw.toLowerCase().replace(/[^a-z0-9+]/g, '');

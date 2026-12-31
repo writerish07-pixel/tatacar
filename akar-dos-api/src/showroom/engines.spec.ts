@@ -37,7 +37,7 @@ describe('quotation maths', () => {
 
 describe('dealer price list columns', () => {
   it('writes models, colours and variants the same way everywhere', () => {
-    expect(['PUNCH 2.0', 'Punch 2.0', 'HARRIER EV', 'ALL', 'Tiago NRG'].map(modelName)).toEqual(['Punch 2.0', 'Punch 2.0', 'Harrier EV', 'ALL', 'Tiago NRG']);
+    expect(['PUNCH 2.0', 'Punch', 'HARRIER EV', 'ALL', 'Tiago NRG'].map(modelName)).toEqual(['Punch', 'Punch', 'Harrier EV', 'ALL', 'Tiago NRG']);
     expect(['PRISTIN_WHTE', 'PRISTINE WHITE', 'DAYTONA_GREY', 'PREWT_CRNBKH', 'SEAGRN_PREWT', 'Supernova Copper DT', 'EV_TEAL_BLUE'].map(colourName)).toEqual(['Pristine White', 'Pristine White', 'Daytona Grey', 'PREWT CRNBKH', 'SEAGRN PREWT', 'Supernova Copper DT', 'EV Teal Blue']);
     expect(variantKey('Nexon EV 3.0 - Pure+')).not.toBe(variantKey('Nexon EV 3.0 Pure'));
   });
