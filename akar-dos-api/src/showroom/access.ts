@@ -13,6 +13,13 @@ export function documentKindsFor(role: UserRole): 'ALL' | 'PROOF' | 'NONE' {
   return role === 'CASHIER_MANAGER' ? 'PROOF' : 'NONE';
 }
 
+/** PAN, GST number and date of birth go only to the desks that see the customer's papers. */
+export function detailsFor(user: { role: UserRole }, details: Prisma.JsonValue): Record<string, string> {
+  const all = { ...(details as Record<string, string> | null) };
+  if (documentKindsFor(user.role) !== 'ALL') for (const k of ['pan', 'gstin', 'dob']) delete all[k];
+  return all;
+}
+
 /** Which enquiries a person may see. */
 export function leadScope(user: Pick<AuthenticatedUser, 'id' | 'role'>): Prisma.LeadWhereInput {
   switch (user.role) {

@@ -34,13 +34,23 @@
 
 1. Sign in as `OWNER_01`. Change the password: press your name at the top.
 2. **Settings:** dealer name, address, GST number, bank details, terms. Check the money rules with your CA, above all TCS.
-3. **Upload lists**, in this order. Each has a sample file.
-   1. Price list. Name columns `Discount: ...`, `Charge: ...` or `Optional: ...` and they appear in quotations by that name. Road tax and insurance are amounts you enter; the app does not guess them. Write every colour of the variant in `Colours`, like `White / Grey / Blue`. This list fills the dropdowns: model, fuel, variant, year, colour, price.
-   2. Stock. Mark demo cars `Demo`.
-   3. Accessories.
-   4. Staff, with team leaders above their teams.
-4. **Staff:** set each person's extra discount limit. It starts at 0, so every extra discount goes for approval until you change it.
+3. **Upload lists.** Choose an Excel file. The app reads the headings, finds the lists it knows and uploads them in the right order. **Excel files to fill** on the same screen are made from the lists now in the app: model, fuel, variant, year, colour, status, job and senior are chosen from dropdowns that depend on each other. Only the price list file can add a new variant or colour, and Excel asks before it accepts one.
+   1. Price list, with colours, accessories, coatings and loan banks as further sheets. The columns are the dealer's own (`YEAR`, `PPL`, `Fuel`, `Variant`, `ESP`, `CONSUMER`, `RTO`, `Insurance`, `EW 1 Year` and so on). Blank, 0 and ₹1 mean "not available". Extra columns named `Discount: ...`, `Charge: ...` or `Optional: ...` appear in quotations by that name.
+   2. Stock. Tata's DealerStock sheet works unchanged: Allocated comes in as Blocked, In Transit as on the way. Names are matched to the price list.
+   3. Staff, with seniors above their teams.
+   4. Dealer details, or type them in Settings.
+   Tick **Stop quoting cars that are not in this file** when the file is the complete new price list. Rows with problems are listed; the rest go in.
+4. **Discount limits:** `Sales Limit`, `TL Limit` and `Manager Limit` in the price list set the most each post may give on each car (`CA_Cap`, `TL_Cap` and `AddDiscLim` in the old sheet). A car with no limit uses the limit in the person's **Staff** record, which starts at 0: always ask.
 5. On each phone, open the address in Chrome and choose **Add to Home screen**.
+
+### Rules of a quotation
+
+- Price after discount = ex-showroom, less schemes, additional discount and SSS. TCS is 1% of that when it is above ₹10 lakh.
+- Only one of each: exchange or scrap, corporate offer, loyalty, registration type, warranty, coating. An additional exchange bonus needs its exchange offer. Add-ons need our insurance.
+- Additional discount and SSS together are compared with the limit. The scrap certificate (Safari, Harrier) and the corporate offer (EV) lower that limit. The app never sends the limits or the dealer margin to a phone.
+- TRC is charged only if switched on in Settings.
+- **Change quotation** makes a new version with the same choices. The colour can wait until booking.
+- **Customer details** fills PAN, address and so on for the quotation, proforma invoice and booking form. The proforma opens only when the discount is approved.
 
 ### Who reports to whom
 

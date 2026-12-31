@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { post } from '../api';
 import { cascade, colourLevel, Dropdowns, modelLevels, variantLevel, type Chosen, type Level } from '../cascade';
-import { Choice, day, Empty, Field, Loader, localInput, Page, SheetButton, Tabs, text, useLoad, useUser, when } from '../ui';
+import { Choice, day, Empty, Field, Loader, localInput, Page, SheetButton, Tabs, text, useLoad, useUser, when, carName } from '../ui';
 
 interface Unit { id: string; vin: string; model: string; fuel: string; variant: string; colour: string; modelYear: number; stockDate: string; location: string | null; status: string; booking: { id: string; number: number; lead: { name: string } } | null }
 interface Waiting { id: string; number: number; model: string; variant: string; colour: string; fuel: string; queuedAt: string; lead: { name: string } }
@@ -32,7 +32,7 @@ export function Stock() {
         <div className="rows">
           {units.map((u) => (
             <div className="row" key={u.id}>
-              <span><b>{u.model} {u.variant}</b><small>{u.fuel}, {u.colour}, {u.modelYear}. {u.vin}{u.location ? `, ${u.location}` : ''}</small>{u.booking ? <small><a href={`#/bookings/${u.booking.id}`}>Booking {u.booking.number}, {u.booking.lead.name}</a></small> : null}</span>
+              <span><b>{carName(u)}</b><small>{u.fuel}, {u.colour}, {u.modelYear}. {u.vin}{u.location ? `, ${u.location}` : ''}</small>{u.booking ? <small><a href={`#/bookings/${u.booking.id}`}>Booking {u.booking.number}, {u.booking.lead.name}</a></small> : null}</span>
               <span className="right"><small>{age(u.stockDate)} days, since {day(u.stockDate)}</small>
                 {manager && u.status !== 'ALLOCATED' ? <SheetButton label="Change" tone="small" title={u.vin} save="Save" submit={(f) => post(`/stock/${u.id}/status`, { status, reason: text(f, 'reason') }).then(reload)}>
                   <Choice label="Mark as" value={status} onChange={setStatus} options={[['AVAILABLE', 'Free'], ['DEMO', 'Demo'], ['TRANSIT', 'On the way'], ['BLOCKED', 'Blocked']].map(([value, label]) => ({ value, label }))} />

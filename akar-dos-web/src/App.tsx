@@ -6,7 +6,8 @@ import { Bookings, BookingPage } from './screens/Bookings';
 import { Checks, Money, Reports } from './screens/Control';
 import { Leads, LeadPage, NewLead } from './screens/Leads';
 import { Login } from './screens/Login';
-import { QuotationPage, Quotations, QuoteBuilder } from './screens/Quotations';
+import { QuotationPage, Quotations } from './screens/Quotations';
+import { QuoteBuilder } from './screens/QuoteForm';
 import { Imports, Settings, Staff } from './screens/Setup';
 import { Drives, Stock } from './screens/Yard';
 
@@ -101,12 +102,12 @@ function Bell() {
 }
 
 function Route({ hash }: { hash: string }) {
-  const [, name, id, extra] = hash.split('/');
+  const [, name, id, extra, last] = hash.split('/');
   switch (name) {
     case '': return <Today />;
     case 'alerts': return <Alerts />;
     case 'me': return <Me />;
-    case 'leads': return id === 'view' ? <Leads key={extra} start={extra} /> : id === 'new' ? <NewLead /> : id && extra === 'quote' ? <QuoteBuilder leadId={id} /> : id ? <LeadPage id={id} /> : <Leads />;
+    case 'leads': return id === 'view' ? <Leads key={extra} start={extra} /> : id === 'new' ? <NewLead key={extra ?? 'lead'} toQuote={extra === 'quote'} /> : id && extra === 'quote' ? <QuoteBuilder key={last ?? 'new'} leadId={id} from={last} /> : id ? <LeadPage id={id} /> : <Leads />;
     case 'quotations': return id ? <QuotationPage id={id} /> : <Quotations />;
     case 'bookings': return id === 'view' ? <Bookings key={extra} start={extra} /> : id ? <BookingPage id={id} /> : <Bookings />;
     case 'drives': return <Drives />;

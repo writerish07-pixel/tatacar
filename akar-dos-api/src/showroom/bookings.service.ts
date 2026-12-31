@@ -3,10 +3,11 @@ import { type Booking, Prisma, type StepStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { PaginatedResult } from '../common/dto/pagination';
 import type { AuthenticatedUser } from '../common/types';
-import { bookingScope, documentKindsFor, isBoss, leadScope } from './access';
+import { carName } from './pricing.columns';
+import { bookingScope, detailsFor, documentKindsFor, isBoss, leadScope } from './access';
 import { DOCUMENT_FIELDS, DocumentsService, PROOF, type UploadedDoc } from './documents.service';
-import { colourOf } from './colours';
-import { approvers } from './seniors';
+import { colourOf, NO_COLOUR } from './colours';
+import { approvers, limitOf } from './seniors';
 import type { AccessoriesDto, CreateBookingDto, DecisionDto, LinkReceiptDto, ListDto, PaymentDto, UnmatchedDto } from './dto';
 import type { QuoteResult } from './pricing.engine';
 import { SettingsService, type ShowroomSettings } from './settings.service';
@@ -88,9 +89,9 @@ export class BookingsService {
     const b = await this.prisma.booking.findFirst({
       where: { AND: [{ id }, bookingScope(user)] },
       include: {
-        lead: { select: { id: true, name: true, mobile: true, email: true, address: true } },
-        sales: { select: { id: true, name: true, teamLeaderId: true } },
-        quotation: { select: { id: true, version: true, breakdown: true, status: true, additionalDiscount: true } },
+        lead: { select: { id: true, name: true, mobile: true, altMobile: true, email: true, address: true, oldCar: true, details: true } },
+        sales: { select: { id: true, name: true, teamLeaderId: true, teamLeader: { select: { name: true } } } },
+        quotation: { select: { id: true, version: true, breakdown: true, finance: true, status: true, additionalDiscount: true } },
         unit: true,
         steps: true,
         payments: { orderBy: { createdAt: 'asc' }, include: { proof: { select: { id: true, mime: true } } } },
@@ -109,6 +110,7 @@ export class BookingsService {
         mine: row?.status === 'READY' && b.status !== 'CANCELLED' && !b.cancelAskedAt && this.mayDo(user, def, b),
       };
     });
+    const lead = { ...b.lead, details: detailsFor(user, b.lead.details) };
     const documents = documentKindsFor(user.role) === 'ALL'
       ? await this.prisma.customerDocument.findMany({ where: { leadId: b.leadId, paymentId: null }, orderBy: { createdAt: 'asc' }, select: DOCUMENT_FIELDS })
       : [];
@@ -123,7 +125,7 @@ export class BookingsService {
             },
           })) + 1
         : null;
-    return { ...b, steps, documents, total, paid, balance: add([total, -paid]), queuePlace, settings };
+    return { ...b, lead, steps, documents, total, paid, balance: add([total, -paid]), queuePlace, settings };
   }
 
   private mayDo(user: AuthenticatedUser, def: StepDef, b: { salesId: string }): boolean {
@@ -145,13 +147,18 @@ export class BookingsService {
       if (q.status !== 'APPROVED' && q.status !== 'PENDING_APPROVAL') throw new ConflictException('This is an old quotation. Use the latest one');
       if (q.validUntil.getTime() + 86400000 < Date.now()) throw new ConflictException('This quotation has expired. Make a new one');
 
+      if (q.colour === NO_COLOUR && !dto.colour) throw new BadRequestException('Choose the colour first');
+      const colour = q.colour === NO_COLOUR ? await colourOf(w.tx, q, dto.colour!) : q.colour;
+
       const breakdown = q.breakdown as unknown as QuoteResult;
       const booking = await w.tx.booking.create({
         data: {
           leadId: q.leadId, quotationId: q.id, salesId: q.lead.assignedToId,
-          model: q.model, fuel: q.fuel, variant: q.variant, colour: q.colour, modelYear: q.modelYear,
+          model: q.model, fuel: q.fuel, variant: q.variant, colour, modelYear: q.modelYear,
           purchaseMode: dto.purchaseMode,
           promisedDate: dto.promisedDate ? new Date(dto.promisedDate) : null,
+          deliveryPlace: dto.deliveryPlace?.trim() || null,
+          instructions: dto.instructions?.trim() || null,
           carTotal: breakdown.carTotal,
           accessoryTotal: breakdown.accessoryTotal,
           accessories: breakdown.accessories as unknown as Prisma.InputJsonValue,
@@ -211,8 +218,8 @@ export class BookingsService {
         if (status !== 'READY') await w.finish('APPROVE_QUOTE', b.quotationId, status === 'LOCKED' ? 'CANCELLED' : 'COMPLETED');
         else {
           const extra = Number(b.quotation.additionalDiscount);
-          await w.assign(await approvers(w, b.lead, extra, b.quotation.createdById), {
-            type: 'APPROVE_QUOTE', title: `Approve ${inr(extra)} extra discount`, description: `Booking ${b.number}, ${b.lead.name}, ${b.model} ${b.variant}. By ${b.quotation.createdByName}`,
+          await w.assign(await approvers(w, b.lead, extra, b.quotation.createdById, b.quotation.limits), {
+            type: 'APPROVE_QUOTE', title: `Approve ${inr(extra)} extra discount`, description: `Booking ${b.number}, ${b.lead.name}, ${carName(b)}. By ${b.quotation.createdByName}`,
             entityType: 'quotation', entityId: b.quotationId, priority: 'HIGH',
           });
         }
@@ -223,7 +230,7 @@ export class BookingsService {
         await w.assign(people, {
           type: def.code,
           title: def.code === 'BOOKING_PROOF' ? `Upload the booking payment proof: ${b.lead.name}` : def.code === 'FULL_PAYMENT' ? `Collect the balance from ${b.lead.name}` : `${def.label}: ${b.lead.name}`,
-          description: `Booking ${b.number}, ${b.model} ${b.variant}`,
+          description: `Booking ${b.number}, ${carName(b)}`,
           entityType: 'booking', entityId: id,
           dueAt: def.code === 'FEEDBACK' ? new Date(Date.now() + 3 * 86400000) : null,
         });
@@ -273,7 +280,7 @@ export class BookingsService {
         await w.tx.inventoryUnit.update({ where: { id: b.unitId! }, data: { status: 'DELIVERED' } });
         await w.tx.lead.update({ where: { id: b.leadId }, data: { stage: 'DELIVERED' } });
         await w.leadLog(b.leadId, 'DELIVERED', `To ${String(data.receivedBy)}`);
-        await w.notify([b.salesId], 'INFO', `Delivered: booking ${b.number}`, `${b.model} ${b.variant}`, 'booking', id);
+        await w.notify([b.salesId], 'INFO', `Delivered: booking ${b.number}`, `${carName(b)}`, 'booking', id);
       }
       if (code === 'FEEDBACK' && Number(data.score) <= 3) {
         const gm = await w.usersWithRole(['GM']);
@@ -332,7 +339,7 @@ export class BookingsService {
       await w.tx.booking.update({ where: { id: b.id }, data: { unitId: unit.id, allocatedAt: new Date() } });
       await w.leadLog(b.leadId, 'CAR_ALLOTTED', unit.vin);
       await w.record('booking.car_allotted', 'booking', b.id, { vin: unit.vin });
-      await w.notify([b.salesId], 'INFO', `Car allotted to ${b.lead.name}`, `${b.model} ${b.variant}, ${b.colour}`, 'booking', b.id);
+      await w.notify([b.salesId], 'INFO', `Car allotted to ${b.lead.name}`, `${carName(b)}, ${b.colour}`, 'booking', b.id);
       await this.refresh(w, b.id);
       given += 1;
     }
@@ -419,7 +426,7 @@ export class BookingsService {
       if (step?.status !== 'READY') throw new ConflictException('The customer papers are not complete yet');
       if (q.createdById === user.id && !isBoss(user)) throw new ForbiddenException('Someone else must approve your own request');
       const me = await w.tx.user.findUniqueOrThrow({ where: { id: user.id } });
-      if (!isBoss(user) && Number(me.discountCap ?? 0) < Number(q.additionalDiscount)) throw new ForbiddenException('This discount is above your limit');
+      if (limitOf(me, q.limits) < Number(q.additionalDiscount)) throw new ForbiddenException('This discount is above your limit');
       if (!dto.approve && !dto.note?.trim()) throw new BadRequestException('Give a reason for refusing');
 
       const word = dto.approve ? 'approved' : 'refused';
@@ -468,7 +475,7 @@ export class BookingsService {
         await this.allotWaiting(w);
         const after = await w.tx.booking.findUniqueOrThrow({ where: { id: b.id } });
         if (!b.queuedAt && !after.unitId) {
-          await w.notify([b.salesId], 'INFO', `Booking ${b.number} is on the waiting list`, `No ${b.model} ${b.variant} in ${b.colour} is free now`, 'booking', b.id);
+          await w.notify([b.salesId], 'INFO', `Booking ${b.number} is on the waiting list`, `No ${carName(b)} in ${b.colour} is free now`, 'booking', b.id);
         }
       }
       return { id: paymentId };

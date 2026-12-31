@@ -6,12 +6,13 @@ import { Roles } from '../common/decorators/roles.decorator';
 import type { AuthenticatedUser as User } from '../common/types';
 import { BOSS, MANAGERS, SALES_SIDE } from './access';
 import { BookingsService } from './bookings.service';
-import { CatalogService, type ImportKind } from './catalog.service';
+import { CatalogService, IMPORT_KINDS, type ImportKind } from './catalog.service';
 import { ControlService } from './control.service';
 import { DocumentsService, MAX_FILE, type UploadedDoc } from './documents.service';
 import * as D from './dto';
 import { LeadsService } from './leads.service';
 import { SettingsService } from './settings.service';
+import { TEMPLATE_KINDS, type TemplateKind, TemplatesService } from './templates.service';
 
 const DESKS: UserRole[] = ['FINANCE_MANAGER', 'CASHIER_MANAGER', 'ACCOUNTS_MANAGER', 'ACCESSORIES_MANAGER', 'PDI_MANAGER', 'INSURANCE_EXEC', 'RTO_EXEC', 'CRM_EXEC'];
 const LEAD_VIEWERS: UserRole[] = [...SALES_SIDE, 'RECEPTION', 'CRM_EXEC'];
@@ -30,15 +31,22 @@ export class ShowroomController {
     private readonly control: ControlService,
     private readonly settings: SettingsService,
     private readonly documents: DocumentsService,
+    private readonly templates: TemplatesService,
   ) {}
 
   // Catalogue, stock and set-up
   @Get('catalog') options() { return this.catalog.options(); }
+  @Get('prices/:id') @Roles(...SALES_SIDE) priceLines(@Id() id: string) { return this.catalog.priceLines(id); }
   @Get('stock') @Roles(...SALES_SIDE, 'ACCOUNTS_MANAGER', 'PDI_MANAGER', 'TD_COORDINATOR') stock() { return this.catalog.stock(); }
   @Post('stock/:id/status') @Roles(...MANAGERS) unitStatus(@CurrentUser() u: User, @Id() id: string, @Body() d: D.UnitStatusDto) { return this.catalog.setUnitStatus(u, id, d.status, d.reason); }
   @Post('import/:kind') @Roles(...BOSS) import(@CurrentUser() u: User, @Param('kind') kind: string, @Body() d: D.ImportDto) {
-    if (!['stock', 'prices', 'accessories', 'staff', 'leads'].includes(kind)) throw new BadRequestException('Unknown list');
-    return this.catalog.import(u, kind as ImportKind, d.rows);
+    if (!IMPORT_KINDS.includes(kind as ImportKind)) throw new BadRequestException('Unknown list');
+    return this.catalog.import(u, kind as ImportKind, d.rows, d.full);
+  }
+  /** Excel files with dropdowns from the live lists, sent as text like the customer papers. */
+  @Get('templates/:kind') @Roles(...BOSS) @Header('Cache-Control', 'no-store') template(@Param('kind') kind: string) {
+    if (!TEMPLATE_KINDS.includes(kind as TemplateKind)) throw new BadRequestException('Unknown list');
+    return this.templates.make(kind as TemplateKind);
   }
   @Get('settings') @Roles(...BOSS) getSettings() { return this.settings.get(); }
   @Patch('settings') @Roles(...BOSS) setSettings(@CurrentUser() u: User, @Body() d: D.SettingsDto) { return this.settings.update(u.id, d.values); }
@@ -58,6 +66,7 @@ export class ShowroomController {
   @Get('leads') @Roles(...LEAD_VIEWERS) listLeads(@CurrentUser() u: User, @Query() q: D.ListDto) { return this.leads.list(u, q); }
   @Post('leads') @Roles(...LEAD_VIEWERS) addLead(@CurrentUser() u: User, @Body() d: D.CreateLeadDto) { return this.leads.create(u, d); }
   @Get('leads/:id') @Roles(...LEAD_VIEWERS, 'ACCOUNTS_MANAGER') getLead(@CurrentUser() u: User, @Id() id: string) { return this.leads.get(u, id); }
+  @Patch('leads/:id/details') @Roles(...SALES_SIDE) details(@CurrentUser() u: User, @Id() id: string, @Body() d: D.LeadDetailsDto) { return this.leads.setDetails(u, id, d); }
   @Post('leads/:id/follow-up') @Roles(...SALES_SIDE) followUp(@CurrentUser() u: User, @Id() id: string, @Body() d: D.FollowUpDto) { return this.leads.followUp(u, id, d); }
   @Post('leads/:id/lost') @Roles(...SALES_SIDE) lost(@CurrentUser() u: User, @Id() id: string, @Body() d: D.LostDto) { return this.leads.lose(u, id, d); }
   @Post('leads/:id/reassign') @Roles(...LEADERS) reassign(@CurrentUser() u: User, @Id() id: string, @Body() d: D.ReassignDto) { return this.leads.reassign(u, id, d.assignedToId); }
@@ -72,7 +81,7 @@ export class ShowroomController {
   @Post('test-drives/:id/cancel') @Roles(...SALES_SIDE, 'TD_COORDINATOR') cancelDrive(@CurrentUser() u: User, @Id() id: string, @Body() d: D.ReasonDto) { return this.leads.cancelDrive(u, id, d.reason); }
 
   // Quotations
-  @Post('quotations/preview') @Roles(...SALES_SIDE) preview(@Body() d: D.CreateQuotationDto) { return this.leads.preview(d); }
+  @Post('quotations/preview') @Roles(...SALES_SIDE) preview(@CurrentUser() u: User, @Body() d: D.CreateQuotationDto) { return this.leads.preview(u, d); }
   @Post('leads/:id/quotations') @Roles(...SALES_SIDE) quote(@CurrentUser() u: User, @Id() id: string, @Body() d: D.CreateQuotationDto) { return this.leads.quote(u, id, d); }
   @Get('quotations') @Roles(...SALES_SIDE) quotations(@CurrentUser() u: User, @Query() q: D.ListDto) { return this.leads.listQuotations(u, q); }
   @Get('quotations/:id') @Roles(...SALES_SIDE, 'ACCOUNTS_MANAGER', 'FINANCE_MANAGER') getQuote(@CurrentUser() u: User, @Id() id: string) { return this.leads.getQuotation(u, id); }

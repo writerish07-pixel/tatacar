@@ -1,7 +1,8 @@
 import { useLoad } from './ui';
 
-export interface Line { code: string; label: string; kind: 'DISCOUNT' | 'CHARGE'; amount: number; optional: boolean }
-export interface Price { id: string; vehicleType: string; model: string; fuel: string; variant: string; modelYear: number; exShowroom: string; colours: string[]; lines: Line[] }
+export type Group = 'EXCHANGE' | 'LOYALTY' | 'CORPORATE' | 'RTO' | 'RTO_EXTRA' | 'INSURANCE' | 'ADDON' | 'WARRANTY' | 'COATING';
+export interface Line { code: string; label: string; kind: 'DISCOUNT' | 'CHARGE'; amount: number; optional: boolean; group?: Group; needs?: string[] }
+export interface Price { id: string; vehicleType: string; model: string; fuel: string; variant: string; modelYear: number; exShowroom: string; colours: string[] }
 export interface Accessory { id: string; name: string; model: string; price: string }
 interface Named { id: string; name: string }
 export interface Catalog {
@@ -10,11 +11,30 @@ export interface Catalog {
   staff: Array<{ id: string; name: string; role: string; vehicleType: string; tl: Named | null; sm: Named | null; gm: Named | null }>;
   stock: Array<{ model: string; fuel: string; variant: string; colour: string; modelYear: number; status: string; count: number }>;
   bookingDocuments: string[];
+  banks: string[];
+  showrooms: string[];
   cars: Array<{ model: string; fuel: string; vehicleType: string }>;
 }
 export const useCatalog = () => useLoad<Catalog>('/catalog');
 export const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 export const uniq = (values: string[]) => [...new Map(values.map((v) => [v.toLowerCase(), v])).values()];
+
+export const NO_COLOUR = 'Not decided';
+
+/** "Harrier EV" accessories fit the electric Harrier; "Punch" accessories fit the Punch 2.0 when it has none of its own. */
+export function accessoriesFor(list: Accessory[], car: { model: string; fuel: string }): Accessory[] {
+  const plain = car.model.replace(/\s+\d+(\.\d+)?$/, '');
+  const names = [...(/^(ev|electric)$/i.test(car.fuel) ? [`${car.model} EV`, `${plain} EV`] : []), car.model, plain];
+  const own = names.map((n) => list.filter((a) => eq(a.model, n))).find((l) => l.length) ?? [];
+  return [...own, ...list.filter((a) => a.model === 'ALL')];
+}
+
+/** Equal monthly instalment on a reducing balance. 0 when something is missing. */
+export function emi({ amount = 0, months = 0, rate = 0 }: { amount?: number; months?: number; rate?: number }): number {
+  if (!amount || !months) return 0;
+  const r = rate / 1200;
+  return r ? (amount * r) / (1 - (1 + r) ** -months) : amount / months;
+}
 
 /** Every colour one exact car comes in, from the price list and the stock, with the number free now. */
 export function coloursOf(cat: Pick<Catalog, 'prices' | 'stock'>, car: { model: string; fuel: string; variant: string; modelYear: number }): Array<{ colour: string; free: number }> {
