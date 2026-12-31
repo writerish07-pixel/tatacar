@@ -42,6 +42,8 @@ export function NewLead({ toQuote = false }: { toQuote?: boolean }) {
   const [mobile, setMobile] = useState('');
   const [car, setCar] = useState<Chosen>({});
   const [source, setSource] = useState('Walk-in');
+  const boss = toQuote && ['OWNER', 'GM'].includes(user.role);
+  const [keeper, setKeeper] = useState('ME');
   const [saved, setSaved] = useState<{ id: string; number: number; assignedTo: string } | null>(null);
   const known = useLoad<Row[]>(mobile.length === 10 ? `/leads?view=all&q=${mobile}` : null);
   if (!data) return <Page title="New enquiry" back="#/leads"><Loader error={error} onRetry={reload} /></Page>;
@@ -80,7 +82,8 @@ export function NewLead({ toQuote = false }: { toQuote?: boolean }) {
           </div>
           {open ? <p className="notice">This mobile already has an open enquiry with <b>{open.assignedTo.name}</b>. <a href={toQuote ? `#/leads/${open.id}/quote` : `#/leads/${open.id}`}>{toQuote ? 'Make the quotation' : 'Open it'}</a></p> : before ? <p className="notice">Came before: {before.model}, {words(before.stage).toLowerCase()}. With {before.assignedTo.name}.</p> : null}
           <Dropdowns rows={data.cars} levels={modelLevels<Catalog['cars'][number]>()} chosen={car} onChange={setCar} />
-          {user.role !== 'SALES' ? <StaffPicker key={picked?.vehicleType} staff={people} nextInTurn /> : null}
+          {boss ? <Choice label="Who looks after this customer?" value={keeper} onChange={setKeeper} options={[{ value: 'ME', label: 'Me' }, { value: 'SALES', label: 'A salesperson' }]} /> : null}
+          {boss && keeper === 'ME' ? <input type="hidden" name="to" value={user.id} /> : user.role !== 'SALES' ? <StaffPicker key={picked?.vehicleType} staff={people} nextInTurn /> : null}
           <label className="check"><input type="checkbox" name="consent" /> Customer agrees to calls and WhatsApp</label>
           <details className="more-fields">
             <summary>More details (optional)</summary>

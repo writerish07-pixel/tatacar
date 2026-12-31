@@ -161,7 +161,10 @@ function Today() {
     );
   const none = late.length + today.length + open.length + later.length === 0;
   return (
-    <Page title={`Hello, ${user.name.split(' ')[0]}`} action={['SALES', 'RECEPTION', 'TL', 'GM', 'OWNER'].includes(user.role) ? <a className="btn main" href="#/leads/new">New enquiry</a> : null}>
+    <Page title={`Hello, ${user.name.split(' ')[0]}`} action={<div className="actions">
+      {['SALES', 'RECEPTION', 'TL', 'GM', 'OWNER'].includes(user.role) ? <a className={SALES.includes(user.role) ? 'btn' : 'btn main'} href="#/leads/new">New enquiry</a> : null}
+      {SALES.includes(user.role) ? <a className="btn main" href="#/leads/new/quote">New quotation</a> : null}
+    </div>}>
       {tiles?.length ? <div className="tiles">{tiles.map((t) => <a key={t.label} href={t.to}><b>{t.count}</b><span>{t.label}</span></a>)}</div> : null}
       {none ? <Empty>Nothing is waiting for you. New work appears here by itself.</Empty> : null}
       {list('Late', late, 'late')}

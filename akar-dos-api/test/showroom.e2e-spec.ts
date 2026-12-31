@@ -475,6 +475,18 @@ describe('Showroom journey (e2e)', () => {
     delete tokens.TWO;
   });
 
+  it('lets the GM keep a customer and quote without telling the sales team', async () => {
+    const body = { name: 'Kept By GM', consent: true, mobile: String(mobile++), source: 'Walk-in', model: CAR, fuel: 'Petrol' };
+    await refuse(400, 'RECEPTION', 'post', '/leads', { ...body, assignedToId: ids.RECEPTION });
+    const lead = await ok('GM', 'post', '/leads', { ...body, assignedToId: ids.GM });
+    const q = await ok('GM', 'post', `/leads/${lead.id}/quotations`, await quoteBody({ additionalDiscount: 50000 }));
+    expect(q.status).toBe('APPROVED');
+    expect(await tasksOf('SALES', lead.id)).toEqual([]);
+    await refuse(404, 'SALES', 'get', `/leads/${lead.id}`);
+    await ok('GM', 'post', `/leads/${lead.id}/lost`, { reason: 'Test' });
+    expect(await prisma.notification.count({ where: { entityId: lead.id, targetUserId: { not: ids.GM } } })).toBe(0);
+  });
+
   it('quotes before the colour is chosen, and asks for it at booking', async () => {
     const lead = await newLead();
     const q = await ok('SALES', 'post', `/leads/${lead.id}/quotations`, await quoteBody({ colour: 'Not decided' }));

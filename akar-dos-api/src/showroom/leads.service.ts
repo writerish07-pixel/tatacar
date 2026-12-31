@@ -148,6 +148,8 @@ export class LeadsService {
 
   private async pickSales(w: Work, user: AuthenticatedUser, wanted: string | undefined, type: VehicleType, teamOfId?: string) {
     if (user.role === 'SALES') return w.tx.user.findUniqueOrThrow({ where: { id: user.id } });
+    // The owner or GM may keep a customer: no salesperson is told.
+    if (wanted === user.id && isBoss(user)) return w.tx.user.findUniqueOrThrow({ where: { id: user.id } });
     if (wanted) {
       const chosen = await w.tx.user.findUnique({ where: { id: wanted } });
       if (!chosen || chosen.status !== 'ACTIVE' || !['SALES', 'TL'].includes(chosen.role)) {

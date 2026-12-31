@@ -55,6 +55,7 @@
 - Only one of each: exchange or scrap, corporate offer, loyalty, registration type, warranty, coating. An additional exchange bonus needs its exchange offer. Add-ons need our insurance.
 - Additional discount and SSS together are compared with the limit. The scrap certificate (Safari, Harrier) and the corporate offer (EV) lower that limit. The app never sends the limits or the dealer margin to a phone.
 - TRC is charged only if switched on in Settings.
+- The dashboard has **New quotation** for everyone who sells, the owner included. The owner and GM choose who looks after the customer: **Me** (no salesperson is told) or a salesperson. After a trial, mark the enquiry lost with the reason Test.
 - **Change quotation** makes a new version with the same choices. The colour can wait until booking.
 - **Customer details** fills PAN, address and so on for the quotation, proforma invoice and booking form. The proforma opens only when the discount is approved.
 
