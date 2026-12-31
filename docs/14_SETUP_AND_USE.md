@@ -39,6 +39,12 @@
    2. Stock. Tata's DealerStock sheet works unchanged: Allocated comes in as Blocked, In Transit as on the way. Names are matched to the price list.
    3. Staff, with seniors above their teams.
    4. Dealer details, or type them in Settings.
+   **The showroom's STOCK SHEET workbook** can be uploaded as it is, as often as wanted. Hidden tabs are left out.
+   - The price tab (a block for each model): prices, registration, insurance and warranty are replaced. Schemes, add-ons and discount limits, which the tab does not have, stay as they are. New variants start without schemes and limits. Registration with a scrap certificate is worked out as 75% of RTO, as on every car of the old list.
+   - The STOCK tab: a car with a customer, a CA name or a booking remark comes in as Blocked, with **Held for**. Seniors see the name; salespeople see only that it is held. When the name is removed from the sheet, the car is free again. BBND cars are not taken. RAS is shown to seniors in Stock.
+   - The DEMO tab: test drive cars, down to the line SOLD.
+   - The app asks for the year of the cars, because the price tab does not say it.
+
    Tick **Stop quoting cars that are not in this file** when the file is the complete new price list. Rows with problems are listed; the rest go in.
 4. **Discount limits:** `Sales Limit`, `TL Limit` and `Manager Limit` in the price list set the most each post may give on each car (`CA_Cap`, `TL_Cap` and `AddDiscLim` in the old sheet). A car with no limit uses the limit in the person's **Staff** record, which starts at 0: always ask.
 5. On each phone, open the address in Chrome and choose **Add to Home screen**.
@@ -49,6 +55,7 @@
 - Only one of each: exchange or scrap, corporate offer, loyalty, registration type, warranty, coating. An additional exchange bonus needs its exchange offer. Add-ons need our insurance.
 - Additional discount and SSS together are compared with the limit. The scrap certificate (Safari, Harrier) and the corporate offer (EV) lower that limit. The app never sends the limits or the dealer margin to a phone.
 - TRC is charged only if switched on in Settings.
+- The dashboard has **New quotation** for everyone who sells, the owner included. The owner and GM choose who looks after the customer: **Me** (no salesperson is told) or a salesperson. After a trial, mark the enquiry lost with the reason Test.
 - **Change quotation** makes a new version with the same choices. The colour can wait until booking.
 - **Customer details** fills PAN, address and so on for the quotation, proforma invoice and booking form. The proforma opens only when the discount is approved.
 

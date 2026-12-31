@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { post } from '../api';
 import { cascade, colourLevel, Dropdowns, modelLevels, variantLevel, type Chosen, type Level } from '../cascade';
-import { Choice, day, Empty, Field, Loader, localInput, Page, SheetButton, Tabs, text, useLoad, useUser, when, carName } from '../ui';
+import { Choice, day, Empty, Field, inr, Loader, localInput, Page, SheetButton, Tabs, text, useLoad, useUser, when, carName } from '../ui';
 
-interface Unit { id: string; vin: string; model: string; fuel: string; variant: string; colour: string; modelYear: number; stockDate: string; location: string | null; status: string; booking: { id: string; number: number; lead: { name: string } } | null }
+interface Unit { id: string; vin: string; model: string; fuel: string; variant: string; colour: string; modelYear: number; stockDate: string; location: string | null; heldFor: string | null; oldStockSupport: string | null; status: string; booking: { id: string; number: number; lead: { name: string } } | null }
 interface Waiting { id: string; number: number; model: string; variant: string; colour: string; fuel: string; queuedAt: string; lead: { name: string } }
 
 const STOCK: Array<Level<Unit>> = [...modelLevels<Unit>(['All models', 'All fuels']), variantLevel<Unit>('All variants'), colourLevel<Unit>('All colours')];
@@ -18,7 +18,7 @@ export function Stock() {
   if (!data) return <Page title="Stock"><Loader error={error} onRetry={reload} /></Page>;
   const picked = cascade(data.units, STOCK, chosen).rows;
   const n = (s: string) => picked.filter((u) => u.status === s).length;
-  const units = picked.filter((u) => u.status === view && `${u.vin} ${u.model} ${u.fuel} ${u.variant} ${u.colour} ${u.location ?? ''}`.toLowerCase().includes(q.toLowerCase()));
+  const units = picked.filter((u) => u.status === view && `${u.vin} ${u.model} ${u.fuel} ${u.variant} ${u.colour} ${u.location ?? ''} ${u.heldFor ?? ''}`.toLowerCase().includes(q.toLowerCase()));
   const manager = ['OWNER', 'GM', 'EV_MANAGER', 'PV_MANAGER'].includes(user.role);
   const age = (d: string) => Math.floor((Date.now() - new Date(d).getTime()) / 86400000);
   return (
@@ -32,7 +32,7 @@ export function Stock() {
         <div className="rows">
           {units.map((u) => (
             <div className="row" key={u.id}>
-              <span><b>{carName(u)}</b><small>{u.fuel}, {u.colour}, {u.modelYear}. {u.vin}{u.location ? `, ${u.location}` : ''}</small>{u.booking ? <small><a href={`#/bookings/${u.booking.id}`}>Booking {u.booking.number}, {u.booking.lead.name}</a></small> : null}</span>
+              <span><b>{carName(u)}</b><small>{u.fuel}, {u.colour}, {u.modelYear}. {u.vin}{u.location ? `, ${u.location}` : ''}</small>{u.heldFor ? <small>Held for {u.heldFor}</small> : null}{u.oldStockSupport ? <small>Tata support on this old car (RAS): {inr(u.oldStockSupport)}</small> : null}{u.booking ? <small><a href={`#/bookings/${u.booking.id}`}>Booking {u.booking.number}, {u.booking.lead.name}</a></small> : null}</span>
               <span className="right"><small>{age(u.stockDate)} days, since {day(u.stockDate)}</small>
                 {manager && u.status !== 'ALLOCATED' ? <SheetButton label="Change" tone="small" title={u.vin} save="Save" submit={(f) => post(`/stock/${u.id}/status`, { status, reason: text(f, 'reason') }).then(reload)}>
                   <Choice label="Mark as" value={status} onChange={setStatus} options={[['AVAILABLE', 'Free'], ['DEMO', 'Demo'], ['TRANSIT', 'On the way'], ['BLOCKED', 'Blocked']].map(([value, label]) => ({ value, label }))} />

@@ -18,7 +18,7 @@ const LAST = 3000;
 const HEADINGS = [
   'CONSUMER', 'EXCHANGE', 'ADDITIONAL EXCHANGE', 'EXCHANGE SCRAP', 'ADDITIONAL EXCHANGE SCRAP', 'ICE to EV', 'EV to EV', 'INTERVENTION', 'CORPORATE TOP 10', 'CORPORATE TOP 20',
   'RAS SUPPORT', 'RAS EXCHANGE/SCRAP', 'MSME', 'SOLAR', 'GRID', 'RTO', 'BH RTO', 'Scrap RTO', 'COD', 'TRC', 'Insurance', 'RSA', 'Key Replacement', 'Engine Protection', 'RTI', 'Tyre and Alloy Cover',
-  'Consumables', 'Personal Belongings', 'Battery Protection', 'EW 1 Year', 'EW 2 Year', 'EW 3 Year', 'FastTag',
+  'Consumables', 'Personal Belongings', 'Battery Protection', 'EW 1 Year', 'EW 2 Year', 'EW 3 Year', 'Accessories kit', 'FastTag',
 ];
 const plain = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 const byName = (a: string, b: string): number => a.toLowerCase().localeCompare(b.toLowerCase(), 'en');
@@ -196,6 +196,7 @@ export class TemplatesService {
       ['Dropdowns', 'Click a cell and press the arrow. Choose Model first, then Fuel, then Variant. Each list shows only what fits the choice before it.'],
       ['A new variant or colour', 'Only this file can add one. Write it in the Price list sheet, and with the same spelling in the Colours sheet. Excel asks if you are sure, press Yes. After the upload it appears in the dropdowns everywhere.'],
       ['Change prices', 'The file holds the price list now in the app. Change the amounts and upload it again.'],
+      ['Your own sheet', 'The price tab of your STOCK SHEET workbook can also be uploaded as it is. Schemes and limits, which it does not have, stay as they are.'],
       ['Empty or 0', 'The car does not have it, and nobody can choose it in a quotation. ₹1 also counts as empty.'],
       ['Colours of the headings', 'Blue: the car. Green: discounts. Brown: charges. Red: limits. Do not change the headings.'],
       ['EXCHANGE, EXCHANGE SCRAP', 'Only one of the two can be given. Each ADDITIONAL bonus needs its own offer.'],
@@ -218,8 +219,8 @@ export class TemplatesService {
     const status = { AVAILABLE: 'Available', TRANSIT: 'Transit', DEMO: 'Demo', BLOCKED: 'Blocked' } as Record<string, string>;
     book.list('Statuses', Object.values(status));
     book.list('Locations', uniq([settings.companyAddress, ...settings.companyBranches.split('\n'), ...units.map((u) => u.location ?? '')].map((s) => s.trim())));
-    const ws = book.sheet('Stock', [['Model', 14], ['Fuel', 11], ['Variant', 38], ['Year', 8], ['Colour', 22], ['Chassis No', 24], ['Engine No', 24], ['Stock Date', 13], ['Status', 12], ['Location', 30], ['Key No', 10]],
-      units.map((u) => [u.model, u.fuel, u.variant, u.modelYear, u.colour, u.vin, u.engineNo, u.stockDate, status[u.status], u.location, u.keyNumber]));
+    const ws = book.sheet('Stock', [['Model', 14], ['Fuel', 11], ['Variant', 38], ['Year', 8], ['Colour', 22], ['Chassis No', 24], ['Engine No', 24], ['Stock Date', 13], ['Status', 12], ['Held For', 32], ['Location', 30], ['Key No', 10]],
+      units.map((u) => [u.model, u.fuel, u.variant, u.modelYear, u.colour, u.vin, u.engineNo, u.stockDate, status[u.status], u.heldFor, u.location, u.keyNumber]));
     ws.getColumn(8).numFmt = 'dd/mm/yyyy';
     for (const c of [6, 7]) ws.getColumn(c).numFmt = '@';
     const inList = 'Choose from the list. A new car is added in the price list file first.';
@@ -238,8 +239,9 @@ export class TemplatesService {
       ['Red row', 'You changed an earlier choice and the later ones no longer fit. Choose them again.'],
       ['Only these are typed', 'Chassis number, engine number, date and key number, because they are different for every car. Excel refuses a chassis number written twice.'],
       ['Status', 'Available: free for customers. Transit: on the way. Demo: test drive car. Blocked: not for sale now, or promised outside the app.'],
+      ['Held For', 'A customer who was promised this car outside the app. A car with a name here is blocked. Remove the name to make it free, and choose Available.'],
       ['Cars in this file', 'The stock now in the app, without cars allotted to a booking.'],
-      ["Tata's own sheet", 'The DealerStock sheet can also be uploaded without any change.'],
+      ['Your own sheet', 'Your STOCK SHEET workbook and the DealerStock sheet of Tata can also be uploaded without any change.'],
     ]);
     return 'stock';
   }

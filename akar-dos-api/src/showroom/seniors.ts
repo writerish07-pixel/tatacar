@@ -10,6 +10,8 @@ import type { Work } from './work.service';
 export async function bosses(w: Work, lead: Pick<Lead, 'assignedToId' | 'vehicleType' | 'branchId'>): Promise<string[]> {
   const everyone = new Map((await w.tx.user.findMany()).map((u) => [u.id, u]));
   const sales = everyone.get(lead.assignedToId);
+  // Nobody is over the owner or GM, so their own customers are not reported to the sales managers.
+  if (sales && isBoss(sales)) return [];
   const line = sales ? lineOf(sales, everyone) : null;
   const role = lead.vehicleType === 'EV' ? 'EV_MANAGER' : 'PV_MANAGER';
   const managers = line?.sm && everyone.get(line.sm.id)?.role === role ? [line.sm] : await w.usersWithRole([role], lead.branchId);

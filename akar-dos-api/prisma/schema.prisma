@@ -414,6 +414,10 @@ model InventoryUnit {
   location    String?
   keyNumber   String?     @map("key_number")
   engineNo    String?     @map("engine_no")
+  /// Promised to a customer outside the app, as written in the stock sheet.
+  heldFor     String?     @map("held_for")
+  /// Extra support from Tata on an old car (the RAS column).
+  oldStockSupport Decimal? @map("old_stock_support") @db.Decimal(12, 2)
   status      UnitStatus  @default(AVAILABLE)
   createdAt   DateTime    @default(now()) @map("created_at")
   updatedAt   DateTime    @updatedAt @map("updated_at")

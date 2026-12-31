@@ -9,7 +9,7 @@ import { ControlService } from '../src/showroom/control.service';
 
 const PASSWORD = process.env.SEED_PASSWORD ?? '';
 const RUN = Date.now().toString(36).toUpperCase();
-const CAR = `Test ${RUN}`;
+const CAR = `Test 1${RUN}`;
 const DAY = 86400000;
 
 /** Follows real customers through the showroom, one login per desk. */
@@ -475,6 +475,18 @@ describe('Showroom journey (e2e)', () => {
     delete tokens.TWO;
   });
 
+  it('lets the GM keep a customer and quote without telling the sales team', async () => {
+    const body = { name: 'Kept By GM', consent: true, mobile: String(mobile++), source: 'Walk-in', model: CAR, fuel: 'Petrol' };
+    await refuse(400, 'RECEPTION', 'post', '/leads', { ...body, assignedToId: ids.RECEPTION });
+    const lead = await ok('GM', 'post', '/leads', { ...body, assignedToId: ids.GM });
+    const q = await ok('GM', 'post', `/leads/${lead.id}/quotations`, await quoteBody({ additionalDiscount: 50000 }));
+    expect(q.status).toBe('APPROVED');
+    expect(await tasksOf('SALES', lead.id)).toEqual([]);
+    await refuse(404, 'SALES', 'get', `/leads/${lead.id}`);
+    await ok('GM', 'post', `/leads/${lead.id}/lost`, { reason: 'Test' });
+    expect(await prisma.notification.count({ where: { entityId: lead.id, targetUserId: { not: ids.GM } } })).toBe(0);
+  });
+
   it('quotes before the colour is chosen, and asks for it at booking', async () => {
     const lead = await newLead();
     const q = await ok('SALES', 'post', `/leads/${lead.id}/quotations`, await quoteBody({ colour: 'Not decided' }));
@@ -485,7 +497,7 @@ describe('Showroom journey (e2e)', () => {
   });
 
   it('reads the dealer\'s own sheets and quotes by their rules', async () => {
-    const car = `Safari ${RUN}`;
+    const car = `Safari 1${RUN}`;
     const row = {
       YEAR: '2026.0', PPL: car, Fuel: 'Diesel', Variant: `Safari Smart ${RUN}`, ESP: 1500000, CONSUMER: 10000, EXCHANGE: 25000, 'ADDITIONAL EXCHANGE': 5000, 'EXCHANGE SCRAP': 35000, MSME: 7000, SOLER: 9000, GRID: 0,
       RTO: 180000, 'BH RTO': 60000, 'Scrap RTO': 135000, TRC: 600, Insurance: 60000, RSA: 1, RTI: 4000, 'EW 1 Year': 12000, 'EW 2 Year': 20000, FastTag: 600, CA_Cap: 20000, TL_Cap: 0, AddDiscLim: 60000, DM: 75000, COD: 35000,
@@ -550,6 +562,34 @@ describe('Showroom journey (e2e)', () => {
     expect(saved).toMatchObject({ deliveryPlace: 'Vaishali Nagar', instructions: 'Ribbon', total: 1693600 });
     expect(saved.lead.details.pan).toBeUndefined();
     expect(JSON.stringify(await booking(b.id, 'SALES'))).not.toContain('"limits"');
+  });
+
+  it('takes the monthly price tab and the stock tab without losing schemes or promises', async () => {
+    const car = { PPL: 'Safari', Variant: `SAFARI PURE Z${RUN}` };
+    const send = (kind: string, row: object, full = false) => ok('GM', 'post', `/import/${kind}`, { rows: [row], full });
+    const priceOf = async () => {
+      const p = await prisma.priceListItem.findFirstOrThrow({ where: { variant: { equals: car.Variant, mode: 'insensitive' } } });
+      return { p, amount: new Map((p.lines as Array<{ code: string; amount: number }>).map((l) => [l.code, l.amount])) };
+    };
+    await send('prices', { ...car, PPL: 'Safari 2.0', Fuel: 'Diesel', Year: 2026, ESP: 1500000, CONSUMER: 10000, RTO: 200000, 'Scrap RTO': 150000, 'BH RTO': 27000, Insurance: 50000, RSA: 800, 'Sales Limit': 5000 });
+    await send('prices', { ...car, Fuel: 'DIESEL', Year: 2026, ESP: 1600000, 'RTO TOTAL': 240000, 'INS.': 55000, 'BH RTO': 55000, Accessories: 37000 });
+    const { p, amount } = await priceOf();
+    expect(p).toMatchObject({ model: 'Safari', fuel: 'Diesel' });
+    expect([Number(p.exShowroom), Number(p.salesCap)]).toEqual([1600000, 5000]);
+    expect([amount.get('DISCOUNT:CONSUMER'), amount.get('ADDON:RSA'), amount.get('RTO:NORMAL'), amount.get('RTO:SCRAP'), amount.get('INSURANCE'), amount.get('KIT')]).toEqual([10000, 800, 240000, 180000, 55000, 37000]);
+    expect(amount.has('RTO:BH')).toBe(false);
+
+    const vin = `HELD${RUN}`;
+    const row = { 'MFG YR': 'MFG 2026', 'TM Invoice Date': '2026-10-01', 'Parent Product Line': 'Safari 2.0', 'Product Line': car.Variant, Chassis: vin, 'VC Color': 'DAYTONA_GREY', 'Physical Status': 'Received - OK', 'Customer Name': 'Promised Person', 'CA Name': 'RAVI', 'Date of booking': null };
+    await send('stock', row);
+    const unit = () => prisma.inventoryUnit.findUniqueOrThrow({ where: { vin } });
+    expect(await unit()).toMatchObject({ status: 'BLOCKED', heldFor: 'Promised Person, by RAVI', model: 'Safari', fuel: 'Diesel' });
+    const seen = async (who: Parameters<typeof ok>[0]) => (await ok(who, 'get', '/stock')).units.find((u: { vin: string }) => u.vin === vin).heldFor;
+    expect([await seen('SALES'), await seen('TL')]).toEqual(['a customer', 'Promised Person, by RAVI']);
+    await send('stock', { ...row, 'Customer Name': '.', 'CA Name': null });
+    expect(await unit()).toMatchObject({ status: 'AVAILABLE', heldFor: null });
+    const billed = await send('stock', { ...row, Chassis: `BB${vin}`, 'TM Invoice Date': 'BBND', 'MFG YR': null });
+    expect(billed).toMatchObject({ added: 0, errors: [] });
   });
 
   it('makes Excel files with dropdowns from the live lists', async () => {
