@@ -1,7 +1,7 @@
 import { useLoad } from './ui';
 
 export type Group = 'EXCHANGE' | 'LOYALTY' | 'CORPORATE' | 'RTO' | 'RTO_EXTRA' | 'INSURANCE' | 'ADDON' | 'WARRANTY' | 'COATING';
-export interface Line { code: string; label: string; kind: 'DISCOUNT' | 'CHARGE'; amount: number; optional: boolean; group?: Group; needs?: string[] }
+export interface Line { code: string; label: string; kind: 'DISCOUNT' | 'CHARGE'; amount: number; optional: boolean; group?: Group; needs?: string[]; not?: string[]; until?: string; ends?: string }
 export interface Price { id: string; vehicleType: string; model: string; fuel: string; variant: string; modelYear: number; exShowroom: string; colours: string[] }
 export interface Accessory { id: string; name: string; model: string; price: string }
 interface Named { id: string; name: string }

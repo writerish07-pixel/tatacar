@@ -698,3 +698,24 @@ model CustomerDocument {
   @@index([leadId])
   @@map("customer_documents")
 }
+
+/// Tata's monthly scheme letter: the file, what was read from it, and which cars a person moved to another line.
+model SchemeLetter {
+  id             String      @id @default(uuid())
+  kind           VehicleType
+  /// DRAFT until used, ACTIVE while it gives the schemes, then OLD.
+  status         String      @default("DRAFT")
+  startsOn       DateTime    @map("starts_on") @db.Date
+  endsOn         DateTime    @map("ends_on") @db.Date
+  fileName       String      @map("file_name")
+  content        Bytes
+  read           Json
+  picks          Json        @default("{}")
+  uploadedByName String      @map("uploaded_by_name")
+  uploadedAt     DateTime    @default(now()) @map("uploaded_at")
+  appliedByName  String?     @map("applied_by_name")
+  appliedAt      DateTime?   @map("applied_at")
+
+  @@index([kind, status])
+  @@map("scheme_letters")
+}

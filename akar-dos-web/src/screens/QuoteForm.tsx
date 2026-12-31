@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { post } from '../api';
 import { cascade, Dropdowns, modelLevels, variantLevel, yearLevel, type Chosen, type Level } from '../cascade';
 import { accessoriesFor, coloursOf, emi, NO_COLOUR, useCatalog, type Line, type Price } from '../catalog';
-import { Choice, Empty, Field, go, inr, Loader, Page, Problem, useAction, useLoad } from '../ui';
+import { Choice, day, Empty, Field, go, inr, isoDay, Loader, Page, Problem, useAction, useLoad } from '../ui';
 import { AccessoryPicker, BillTable, type Breakdown, type Finance, type Quotation } from './Quotations';
 
 type Option = Price & { colour: string; free: number };
@@ -57,7 +57,7 @@ function Form({ leadId, lead, cat, old }: { leadId: string; lead: { name: string
   const codes = useMemo(() => (lines ? (picks ? tidy(lines, picks) : startWith(lines)) : []), [lines, picks]);
   const items = item ? accessoriesFor(cat.accessories, item) : [];
   const accIds = accs.filter((a) => items.some((x) => x.id === a));
-  const body = { priceListId: priceId, colour, chosenCodes: codes, additionalDiscount: Number(extra || 0), sss: Number(sss || 0), accessoryIds: accIds };
+  const body = { priceListId: priceId, colour, chosenCodes: codes, additionalDiscount: Number(extra || 0), sss: lines?.some((l) => l.code.startsWith('DISCOUNT:SSS')) ? 0 : Number(sss || 0), accessoryIds: accIds };
   const key = priceId && lines ? JSON.stringify({ ...body, colour: 'any' }) : '';
   useEffect(() => {
     if (!key) return;
@@ -77,18 +77,26 @@ function Form({ leadId, lead, cat, old }: { leadId: string; lead: { name: string
   const has = (code: string) => codes.includes(code);
   const all = lines ?? [];
   const group = (g: Line['group']) => all.filter((l) => l.group === g);
-  const set = (next: string[]) => setPicks(tidy(all, next));
+  /** A new choice takes away what cannot be given together with it. */
+  const set = (next: string[]) => {
+    const fresh = next.filter((c) => !codes.includes(c));
+    const against = (a: string, b: string) => all.find((l) => l.code === a)?.not?.includes(b) || all.find((l) => l.code === b)?.not?.includes(a);
+    setPicks(tidy(all, next.filter((c) => fresh.includes(c) || !fresh.some((f) => against(f, c)))));
+  };
   const swap = (g: Line['group'], code: string) => set([...codes.filter((c) => all.find((l) => l.code === c)?.group !== g), ...(code ? [code] : [])]);
   const oneOf = (g: Line['group'], label: string, none: string | null) => {
     const list = group(g);
     if (!list.length) return null;
-    return <Choice label={label} value={list.find((l) => has(l.code))?.code ?? ''} onChange={(v) => swap(g, v)} options={[...(none ? [{ value: '', label: none }] : []), ...list.map((l) => ({ value: l.code, label: l.label, note: inr(l.amount) }))]} />;
+    return <Choice label={label} value={list.find((l) => has(l.code))?.code ?? ''} onChange={(v) => swap(g, v)} options={[...(none ? [{ value: '', label: none }] : []), ...list.map((l) => ({ value: l.code, label: l.label, note: `${inr(l.amount)}${l.until ? `, until ${day(l.until)}` : ''}` }))]} />;
   };
   const checks = (list: Line[]) => list.length ? (
-    <div className="checks">{list.map((l) => <label className="check" key={l.code}><input type="checkbox" checked={has(l.code)} onChange={(e) => set(e.target.checked ? [...codes, l.code] : codes.filter((c) => c !== l.code))} /><span>{l.label}</span><small>{inr(l.amount)}</small></label>)}</div>
+    <div className="checks">{list.map((l) => <label className="check" key={l.code}><input type="checkbox" checked={has(l.code)} onChange={(e) => set(e.target.checked ? [...codes, l.code] : codes.filter((c) => c !== l.code))} /><span>{l.label}</span><small>{inr(l.amount)}{l.until ? `, until ${day(l.until)}` : ''}</small></label>)}</div>
   ) : null;
   const met = (l: Line) => !l.needs || l.needs.some(has);
   const schemes = all.filter((l) => l.kind === 'DISCOUNT' && !l.group && met(l));
+  const letterEnds = all.find((l) => l.ends)?.ends;
+  const eitherOr = all.some((l) => l.not?.length);
+  const ownSss = !all.some((l) => l.code.startsWith('DISCOUNT:SSS'));
   const anyDiscount = all.some((l) => l.kind === 'DISCOUNT');
   const other = all.filter((l) => l.kind === 'CHARGE' && !l.group && l.optional);
   const insurance = group('INSURANCE')[0];
@@ -114,14 +122,17 @@ function Form({ leadId, lead, cat, old }: { leadId: string; lead: { name: string
             <>
               <section className="card">
                 <h2>Discounts</h2>
+                {letterEnds ? (letterEnds < isoDay()
+                  ? <p className="notice">The scheme letter ended on {day(letterEnds)}. Ask the GM whether these schemes still count before you promise them.</p>
+                  : <p className="muted">Schemes until {day(letterEnds)}. The car must be billed by then.{eitherOr ? ' On this car: only one of exchange, scrap and loyalty.' : ''}</p>) : null}
                 {oneOf('EXCHANGE', 'Old car', 'No old car')}
                 {schemes.length ? <fieldset className="field"><legend>Schemes</legend>{checks(schemes)}</fieldset> : null}
-                {oneOf('CORPORATE', 'Corporate offer', 'None')}
+                {oneOf('CORPORATE', ownSss ? 'Corporate offer' : 'Corporate or SSS offer', 'None')}
                 {oneOf('LOYALTY', 'Loyalty', 'None')}
                 {!anyDiscount ? <p className="muted">No scheme is running on this car.</p> : null}
                 <div className="grid2">
                   <Field label="Additional discount (₹)"><input inputMode="decimal" value={extra} placeholder="0" onChange={(e) => setExtra(digits(e.target.value))} /></Field>
-                  <Field label="SSS (₹)"><input inputMode="decimal" value={sss} placeholder="0" onChange={(e) => setSss(digits(e.target.value))} /></Field>
+                  {ownSss ? <Field label="SSS (₹)"><input inputMode="decimal" value={sss} placeholder="0" onChange={(e) => setSss(digits(e.target.value))} /></Field> : null}
                 </div>
                 {bill?.needsApproval ? <p className="notice">This is above your limit for this car. You can still give the quotation. A senior approves it when the customer books.</p> : null}
               </section>

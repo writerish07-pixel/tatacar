@@ -9,6 +9,7 @@ import type { PriceLine } from './pricing.engine';
 import { BookingsService, listOf } from './bookings.service';
 import { LeadsService } from './leads.service';
 import { SETTING_NAMES, SettingsService } from './settings.service';
+import { running, SchemesService } from './schemes.service';
 import { WorkService } from './work.service';
 
 export const IMPORT_KINDS = ['prices', 'colours', 'accessories', 'coatings', 'banks', 'details', 'stock', 'staff', 'leads'] as const;
@@ -145,6 +146,7 @@ export class CatalogService {
     private readonly bookings: BookingsService,
     private readonly leads: LeadsService,
     private readonly settings: SettingsService,
+    private readonly schemes: SchemesService,
   ) {}
 
   /** Everything the dropdowns need. */
@@ -178,7 +180,7 @@ export class CatalogService {
   async priceLines(id: string): Promise<PriceLine[]> {
     const item = await this.prisma.priceListItem.findUnique({ where: { id }, select: { lines: true, active: true } });
     if (!item?.active) throw new BadRequestException('This car is no longer in the price list');
-    return [...(item.lines as unknown as PriceLine[]), ...coatingLines((await this.settings.get()).coatings)];
+    return [...running(item.lines as unknown as PriceLine[]), ...coatingLines((await this.settings.get()).coatings)];
   }
 
   /** Model and fuel pairs the dealer actually has a price or a car for. */
@@ -247,7 +249,7 @@ export class CatalogService {
       { what: 'In stock without a price, so they cannot be quoted', list: 'Price list', items: units.filter((u) => !priced.has(carKey(u))).map((u) => `${u.variant} ${u.modelYear}, ${u.vin}`) },
       { what: 'Without registration charges', list: 'Price list', items: without((codes, p) => p.vehicleType !== 'EV' && !codes.includes('RTO:NORMAL')) },
       { what: 'Without insurance', list: 'Price list', items: without((codes) => !codes.includes('INSURANCE')) },
-      { what: 'Without any scheme', list: 'Price list', items: without((codes) => !codes.some((c) => c.startsWith('DISCOUNT:'))) },
+      { what: 'Without any scheme', list: 'the scheme letter, or Price list', items: without((codes) => !codes.some((c) => c.startsWith('DISCOUNT:'))) },
       { what: 'Without discount limits, so only people with a limit in Staff may give extra discount without approval', list: 'Price list', items: without((_, p) => p.salesCap === null && p.leaderCap === null && p.managerCap === null) },
       { what: 'Without any colour', list: 'Price list, sheet Colours', items: without((_, p) => p.colours.length === 0 && !inStock.has(carKey(p))) },
       { what: 'Jobs with nobody', list: 'Staff', items: jobs.filter(([, roles]) => !staff.some((s) => roles.includes(s.role))).map(([job]) => job) },
@@ -280,6 +282,7 @@ export class CatalogService {
     }
     await this.finishUpload(actor, kind, list, result);
     result.notes.push(...list.notes());
+    if (kind === 'prices' && list.seen.size > 0) result.notes.push(...(await this.work.run(actor, (w) => this.schemes.again(w.tx))));
     await this.work.run(actor, async (w) => {
       await w.record('import.done', 'import', kind, { added: result.added, updated: result.updated, errors: result.errors.length });
       if (kind === 'stock') {

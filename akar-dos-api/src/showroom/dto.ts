@@ -167,6 +167,21 @@ export class ImportDto {
   /** The file is the whole list: what is not in it is no longer sold or in stock. */
   @IsOptional() @IsBoolean() full?: boolean;
 }
+export class LetterFileDto {
+  /** Words and table borders of the PDF, read on the owner's device. */
+  @IsString() @MaxLength(4000000) pages!: string;
+  @IsString() @MinLength(1) @MaxLength(255) name!: string;
+}
+class LetterPickDto {
+  @IsUUID() id!: string;
+  /** Empty: no offer for this car. */
+  @IsString() @MaxLength(400) row!: string;
+}
+export class ApplyLetterDto {
+  @IsArray() @ArrayMaxSize(2000) @ValidateNested({ each: true }) @Type(() => LetterPickDto) picks!: LetterPickDto[];
+  /** Offers that are not in the letter and stay. */
+  @IsArray() @ArrayMaxSize(50) @IsString({ each: true }) keep!: string[];
+}
 export class SettingsDto {
   @IsObject() values!: Record<string, unknown>;
 }

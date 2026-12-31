@@ -21,6 +21,12 @@ export interface PriceLine {
   group?: LineGroup;
   /** Codes of which one must be chosen before this line can be. */
   needs?: string[];
+  /** Codes that cannot be given together with this one. */
+  not?: string[];
+  /** Last day (IST) on which this offer may be given, for example of an exchange carnival. */
+  until?: string;
+  /** Last day of the scheme letter the line came from. Tata continues it until the next letter. */
+  ends?: string;
 }
 
 /** Groups in which only one line may be chosen. */
@@ -90,6 +96,8 @@ function checkChoices(lines: PriceLine[], codes: string[]): Set<string> {
       const names = line.needs.map((n) => byCode.get(n)?.label ?? n).join(' or ');
       throw new PricingError(`${line.label} is given only with ${names}`);
     }
+    const against = line.not?.find((n) => chosen.has(n));
+    if (against) throw new PricingError(`${line.label} cannot be given together with ${byCode.get(against)!.label}`);
   }
   for (const [group, name] of Object.entries(ONE_OF)) {
     if ([...chosen].filter((c) => byCode.get(c)!.group === group).length > 1) throw new PricingError(`Choose only one ${name}`);
