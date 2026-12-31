@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { post } from '../api';
 import { coloursOf, NO_COLOUR, useCatalog, type Group } from '../catalog';
-import { Choice, day, Empty, Field, go, inr, isoDay, Loader, Page, Pager, Problem, SheetButton, Tabs, Tag, text, useAction, useLoad, useUser, whatsapp, carName } from '../ui';
+import { Choice, day, Empty, Field, go, inr, isoDay, Loader, Page, Pager, Problem, SheetButton, Tabs, Tag, text, useAction, useLoad, useUser, whatsapp, when, words, carName } from '../ui';
 import { CustomerDetails, type Person } from './Customer';
 import { ProformaPaper, QuotationPaper } from './Papers';
 
@@ -44,25 +44,31 @@ export function AccessoryPicker({ items, value, onChange }: { items: Array<{ id:
   );
 }
 
-interface QuoteRow { id: string; number: number; version: number; model: string; fuel: string; variant: string; colour: string; total: string; status: string; validUntil: string; createdAt: string; lead: { id: string; name: string; mobile: string; stage: string; assignedTo: { name: string } } }
+export interface QuoteRow { id: string; number: number; version: number; model: string; fuel: string; variant: string; colour: string; total: string; status: string; validUntil: string; createdAt: string; createdByName: string; lead: { id: string; name: string; mobile: string; stage: string; assignedTo: { name: string } } }
+const standing = (x: QuoteRow) => (x.lead.stage === 'LOST' ? 'Customer lost' : x.status === 'SUPERSEDED' ? 'Older version' : ['BOOKED', 'DELIVERED'].includes(x.lead.stage) ? words(x.lead.stage) : x.status === 'PENDING_APPROVAL' ? 'Discount needs approval' : x.status === 'APPROVED' ? 'Ready to book' : words(x.status));
+export function QuoteRows({ rows }: { rows: QuoteRow[] }) {
+  return (
+    <div className="rows">
+      {rows.map((x) => (
+        <a className="row" key={x.id} href={`#/quotations/${x.id}`}>
+          <span><b>{x.lead.name}, {x.lead.mobile}</b><small>{x.model} {x.fuel} {x.variant}, {x.colour}</small><small>{when(x.createdAt)} by {x.createdByName}{x.lead.assignedTo.name === x.createdByName ? '' : `. With ${x.lead.assignedTo.name}`}. Valid until {day(x.validUntil)}</small></span>
+          <span className="right"><b>{inr(x.total)}</b><small>{standing(x)}</small></span>
+        </a>
+      ))}
+    </div>
+  );
+}
 /** Type the customer's mobile, open the quotation, book. */
-export function Quotations() {
+export function Quotations({ start = 'open' }: { start?: string }) {
   const [q, setQ] = useState('');
+  const [view, setView] = useState(start);
   const [page, setPage] = useState(1);
-  const { data, meta, error, reload } = useLoad<QuoteRow[]>(`/quotations?page=${page}&q=${encodeURIComponent(q)}`);
+  const { data, meta, error, reload } = useLoad<QuoteRow[]>(`/quotations?page=${page}&view=${view}&q=${encodeURIComponent(q)}`);
   return (
     <Page title="Quotations" action={<a className="btn main" href="#/leads/new/quote">New quotation</a>}>
       <input className="search" type="search" inputMode="tel" placeholder="Customer mobile or name" aria-label="Search quotations by mobile or name" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
-      {!data ? <Loader error={error} onRetry={reload} /> : data.length === 0 ? <Empty>{q ? 'No saved quotation for this customer.' : 'No saved quotations. Press New quotation to make the first one.'}</Empty> : (
-        <div className="rows">
-          {data.map((x) => (
-            <a className="row" key={x.id} href={`#/quotations/${x.id}`}>
-              <span><b>{x.lead.name}, {x.lead.mobile}</b><small>{x.model} {x.fuel} {x.variant}, {x.colour}</small><small>{day(x.createdAt)}, valid until {day(x.validUntil)}. {x.lead.assignedTo.name}</small></span>
-              <span className="right"><b>{inr(x.total)}</b><small>{x.status === 'PENDING_APPROVAL' ? 'Discount needs approval' : 'Ready to book'}</small></span>
-            </a>
-          ))}
-        </div>
-      )}
+      <Tabs value={view} onChange={(v) => { setView(v); setPage(1); }} tabs={[['open', 'Open'], ['today', 'Made today'], ['all', 'All records']]} />
+      {!data ? <Loader error={error} onRetry={reload} /> : data.length === 0 ? <Empty>{q ? 'No saved quotation for this customer.' : view === 'today' ? 'No quotation made today.' : 'No saved quotations. Press New quotation to make the first one.'}</Empty> : <QuoteRows rows={data} />}
       <Pager page={page} meta={meta} onPage={setPage} />
     </Page>
   );

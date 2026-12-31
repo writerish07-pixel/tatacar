@@ -48,6 +48,7 @@ export class ShowroomController {
     if (!TEMPLATE_KINDS.includes(kind as TemplateKind)) throw new BadRequestException('Unknown list');
     return this.templates.make(kind as TemplateKind);
   }
+  @Get('missing') @Roles(...BOSS) missing() { return this.catalog.missing(); }
   @Get('settings') @Roles(...BOSS) getSettings() { return this.settings.get(); }
   @Patch('settings') @Roles(...BOSS) setSettings(@CurrentUser() u: User, @Body() d: D.SettingsDto) { return this.settings.update(u.id, d.values); }
 

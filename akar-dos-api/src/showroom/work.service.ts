@@ -29,6 +29,11 @@ export class Work {
     readonly actor: Actor,
   ) {}
 
+  /** Refreshes the screens of these people without an alert. */
+  refresh(users: Array<{ id: string }>): void {
+    for (const u of users) if (!this.touched.has(u.id)) this.touched.set(u.id, null);
+  }
+
   async usersWithRole(roles: UserRole[], branchId?: string | null): Promise<User[]> {
     if (roles.length === 0) return [];
     const all = await this.tx.user.findMany({ where: { role: { in: roles }, status: 'ACTIVE' } });

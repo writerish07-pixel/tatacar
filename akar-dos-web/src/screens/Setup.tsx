@@ -77,16 +77,16 @@ export function Staff() {
 }
 
 type Cell = string | number | boolean | null;
-interface Kind { value: string; label: string; help: string; full?: string; match: (has: (...names: string[]) => boolean, count: number) => boolean }
+interface Kind { value: string; label: string; help: string; /** What Replace does. Lists without it are only added to and changed. */ full?: string; match: (has: (...names: string[]) => boolean, count: number) => boolean }
 /** In the order they must be uploaded: colours need the prices, stock takes its names from the prices. */
 const KINDS: Kind[] = [
-  { value: 'prices', label: 'Price list', help: 'One row for each variant and year: ex-showroom price, schemes, registration, insurance, warranty and the discount limits. Fills every dropdown.', full: 'Stop quoting cars that are not in this file', match: (has) => has('year') && has('variant') && has('esp', 'exshowroom', 'exshowroomprice') && !has('quotationid') },
-  { value: 'colours', label: 'Colours', help: 'One row for each colour of a variant.', match: (has) => has('variant') && has('colorname', 'colourname', 'colour', 'color') && !has('vc') && !has('year') && !has('manufacturingyear', 'material') },
-  { value: 'accessories', label: 'Accessories', help: 'Name and price for each model. ALL fits every car.', match: (has) => has('name') && has('ppl', 'model') && has('amount', 'price') },
-  { value: 'coatings', label: 'Coatings', help: 'Ceramic, Teflon and so on, with the price.', match: (has) => has('vas', 'coating') && has('amount', 'price') },
-  { value: 'banks', label: 'Loan banks', help: 'Banks for loans through the showroom.', match: (has, n) => n <= 2 && has('hpn', 'bank') },
+  { value: 'prices', label: 'Price list', help: 'One row for each variant and year: ex-showroom price, schemes, registration, insurance, warranty and the discount limits. Fills every dropdown.', full: 'Cars not in this file can no longer be quoted', match: (has) => has('year') && has('variant') && has('esp', 'exshowroom', 'exshowroomprice') && !has('quotationid') },
+  { value: 'colours', label: 'Colours', help: 'One row for each colour of a variant.', full: 'Each car in this file keeps only the colours written here', match: (has) => has('variant') && has('colorname', 'colourname', 'colour', 'color') && !has('vc') && !has('year') && !has('manufacturingyear', 'material') },
+  { value: 'accessories', label: 'Accessories', help: 'Name and price for each model. ALL fits every car.', full: 'Accessories not in this file are no longer offered', match: (has) => has('name') && has('ppl', 'model') && has('amount', 'price') },
+  { value: 'coatings', label: 'Coatings', help: 'Ceramic, Teflon and so on, with the price.', full: 'Coatings not in this file are removed', match: (has) => has('vas', 'coating') && has('amount', 'price') },
+  { value: 'banks', label: 'Loan banks', help: 'Banks for loans through the showroom.', full: 'Banks not in this file are removed', match: (has, n) => n <= 2 && has('hpn', 'bank') },
   { value: 'details', label: 'Dealer details', help: 'Address, GST number, bank account and terms for the printed papers.', match: (has) => has('setting') && has('value') },
-  { value: 'stock', label: 'Stock', help: "Your cars by chassis number. Your STOCK and DEMO tabs and Tata's DealerStock sheet work as they are. A car with a customer's name is blocked.", full: 'Remove cars that are not in this file (allotted cars stay)', match: (has) => has('chasisno', 'chassisno', 'chassis', 'vin', 'chassisnumber') && has('variant', 'productline') && !has('region', 'dealercode') },
+  { value: 'stock', label: 'Stock', help: "Your cars by chassis number. Your STOCK and DEMO tabs and Tata's DealerStock sheet work as they are. A car with a customer's name is blocked.", full: 'Cars not in this file are taken out of stock. Allotted and demo cars stay', match: (has) => has('chasisno', 'chassisno', 'chassis', 'vin', 'chassisnumber') && has('variant', 'productline') && !has('region', 'dealercode') },
   { value: 'staff', label: 'Staff', help: 'Logins, jobs and who reports to whom. Seniors first.', match: (has) => has('loginid', 'salesteamid') && has('role') },
   { value: 'leads', label: 'Enquiries', help: 'Customers to follow up. Without a salesperson they are shared out in turn.', match: (has) => has('mobile') && has('name', 'customername') && has('model') && has('fuel') },
 ];
@@ -126,7 +126,7 @@ function parseCsv(input: string): string[][] {
   rows[rows.length - 1].push(cell);
   return rows;
 }
-interface FoundSheet { name: string; kind: Kind | null; rows: Array<Record<string, Cell>>; /** Row numbers in Excel. */ lines: number[]; /** Demo cars only: never the whole stock. */ part?: boolean; /** The dealer's own tab, which always holds everything. */ whole?: boolean; /** Set when the sheet does not say the year of its cars. */ year?: number }
+interface FoundSheet { name: string; kind: Kind | null; rows: Array<Record<string, Cell>>; /** Row numbers in Excel. */ lines: number[]; /** Demo cars only: never the whole stock. */ part?: boolean; /** Set when the sheet does not say the year of its cars. */ year?: number }
 const plain = (v: unknown) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
 const cell = (v: unknown): Cell => (v instanceof Date ? (Number.isNaN(v.getTime()) ? null : v.toISOString().slice(0, 10)) : typeof v === 'number' || typeof v === 'boolean' ? v : v === null || v === undefined ? null : String(v));
 
@@ -192,7 +192,7 @@ async function readSheets(file: File): Promise<FoundSheet[]> {
       rows.push(row);
       lines.push(i + 1);
     }
-    return { name: sheet, kind, rows, lines, part: demo, whole: priceTab || (kind.value === 'stock' && !demo && heads.some((h) => plain(h) === 'customername')), ...(priceTab ? { year: year ?? new Date().getFullYear() } : {}) };
+    return { name: sheet, kind, rows, lines, part: demo, ...(priceTab ? { year: year ?? new Date().getFullYear() } : {}) };
   });
   return [...found, ...[...hidden].map((name): FoundSheet => ({ name, kind: null, rows: [], lines: [] }))];
 }
@@ -204,18 +204,35 @@ interface Result { added: number; updated: number; errors: Array<{ row: number; 
 export function Imports() {
   const [sheets, setSheets] = useState<FoundSheet[] | null>(null);
   const [off, setOff] = useState<string[]>([]);
-  const [full, setFull] = useState<string[]>([]);
+  const [asking, setAsking] = useState(false);
+  const missing = useLoad<Array<{ what: string; list: string; items: string[] }>>('/missing');
   const [results, setResults] = useState<Array<{ sheet: FoundSheet; result: Result }>>([]);
   const [doing, setDoing] = useState('');
   const act = useAction();
   const files = useAction();
   const known = (sheets ?? []).filter((s) => s.kind && s.rows.length).sort((a, b) => KINDS.indexOf(a.kind!) - KINDS.indexOf(b.kind!));
   const chosen = known.filter((s) => !off.includes(s.name));
+  const replaceable = chosen.filter((s) => s.kind!.full && !s.part);
+  const upload = (full: boolean) => {
+    setAsking(false);
+    void act.run(async () => {
+      setResults([]);
+      const big = chosen.find((s) => s.rows.length > 5000);
+      if (big) throw new Error(`Sheet ${big.name} has more than 5,000 rows. Split it into two files.`);
+      const twice = replaceable.find((s, i) => replaceable.findIndex((x) => x.kind === s.kind) !== i);
+      if (full && twice) throw new Error(`There are two sheets for ${labelOf(twice).toLowerCase()}. The second would remove the first. Untick one, or choose Update.`);
+      for (const sheet of chosen) {
+        setDoing(labelOf(sheet));
+        const result = await post<Result>(`/import/${sheet.kind!.value}`, { rows: sheet.year ? sheet.rows.map((row) => ({ ...row, Year: sheet.year! })) : sheet.rows, full: full && replaceable.includes(sheet) });
+        setResults((r) => [...r, { sheet, result }]);
+      }
+    }).finally(() => { setDoing(''); missing.reload(); });
+  };
   const flip = (list: string[], name: string, on: boolean) => (on ? [...list, name] : list.filter((x) => x !== name));
   return (
     <Page title="Upload lists">
       <section className="card">
-        <Field label="Excel or CSV file" hint="Your own STOCK SHEET workbook works too. The app reads the headings, picks the tabs it can use and leaves out hidden tabs."><input type="file" accept=".xlsx,.csv" onChange={(e) => { const f = e.target.files?.[0]; setSheets(null); setResults([]); setOff([]); setFull([]); if (f) void act.run(async () => { const found = await readSheets(f); setSheets(found); setFull(found.filter((s) => s.whole).map((s) => s.name)); }); }} /></Field>
+        <Field label="Excel or CSV files" hint="You can choose several files together. Your own STOCK SHEET workbook works too. The app reads the headings, picks the tabs it can use and leaves out hidden tabs."><input type="file" accept=".xlsx,.csv" multiple onChange={(e) => { const picked = [...(e.target.files ?? [])]; setSheets(null); setResults([]); setOff([]); if (picked.length) void act.run(async () => { const found: FoundSheet[] = []; for (const f of picked) found.push(...(await readSheets(f)).map((s) => (picked.length > 1 ? { ...s, name: `${s.name} (${f.name})` } : s))); setSheets(found); }); }} /></Field>
         <Problem text={act.error} />
         {act.busy && !sheets ? <p role="status">Reading the file…</p> : null}
         {sheets && known.length === 0 ? <p className="notice">No sheet in this file has the headings of a list. Use the files below.</p> : null}
@@ -226,22 +243,22 @@ export function Imports() {
                 <div key={s.name}>
                   <label className="check"><input type="checkbox" checked={!off.includes(s.name)} onChange={(e) => setOff(flip(off, s.name, !e.target.checked))} /><span>{labelOf(s)}<small>Sheet {s.name}, {s.rows.length} rows</small></span></label>
                   {s.year && !off.includes(s.name) ? <Field label="Year these cars were made"><input type="number" min={2020} max={2100} value={s.year} onChange={(e) => setSheets(sheets!.map((x) => (x === s ? { ...x, year: Number(e.target.value) } : x)))} /></Field> : null}
-                  {s.kind!.full && !s.part && !off.includes(s.name) ? <label className="check inner"><input type="checkbox" checked={full.includes(s.name)} onChange={(e) => setFull(flip(full, s.name, e.target.checked))} /><span>{s.kind!.full}</span></label> : null}
                 </div>
               ))}
             </div>
             {sheets!.length > known.length ? <p className="muted">Not used, or hidden: {sheets!.filter((s) => !known.includes(s)).map((s) => s.name).join(', ')}</p> : null}
-            <button className="btn main" disabled={act.busy || chosen.length === 0} onClick={() => void act.run(async () => {
-              setResults([]);
-              const big = chosen.find((s) => s.rows.length > 5000);
-              if (big) throw new Error(`Sheet ${big.name} has more than 5,000 rows. Split it into two files.`);
-              for (const sheet of chosen) {
-                setDoing(labelOf(sheet));
-                const result = await post<Result>(`/import/${sheet.kind!.value}`, { rows: sheet.year ? sheet.rows.map((row) => ({ ...row, Year: sheet.year! })) : sheet.rows, full: full.includes(sheet.name) });
-                setResults((r) => [...r, { sheet, result }]);
-              }
-            }).finally(() => setDoing(''))}>{act.busy ? `Uploading ${doing.toLowerCase()}…` : `Upload ${chosen.map((s) => labelOf(s).toLowerCase()).join(', ')}`}</button>
+            <button className="btn main" disabled={act.busy || chosen.length === 0} onClick={() => (replaceable.length ? setAsking(true) : upload(false))}>{act.busy ? `Uploading ${doing.toLowerCase()}…` : `Upload ${chosen.map((s) => labelOf(s).toLowerCase()).join(', ')}`}</button>
           </>
+        ) : null}
+        {asking ? (
+          <Sheet title="Update or replace?" onClose={() => setAsking(false)}>
+            <p><b>Update</b> adds what is new and changes what is in the file. Everything else stays as it is. An empty cell keeps the old value.</p>
+            <button className="btn main wide" onClick={() => upload(false)}>Update</button>
+            <p><b>Replace</b> also removes what is not in the file:</p>
+            <ul>{replaceable.map((s) => <li key={s.name}>{labelOf(s)}: {s.kind!.full!.charAt(0).toLowerCase() + s.kind!.full!.slice(1)}.</li>)}</ul>
+            <button className="btn danger wide" onClick={() => upload(true)}>Replace</button>
+            <p className="muted">Staff, enquiries and dealer details are never removed by an upload.</p>
+          </Sheet>
         ) : null}
         <div role="status">
           {results.map(({ sheet, result }) => (
@@ -253,6 +270,19 @@ export function Imports() {
           ))}
         </div>
       </section>
+      {missing.data?.length ? (
+        <section className="card">
+          <h2>Missing data</h2>
+          <p className="muted">Fill these in the Excel file named beside each one, then upload it and choose Update.</p>
+          {missing.data.map((m) => (
+            <details key={m.what} className="more-fields">
+              <summary>{m.what}: {m.items.length}</summary>
+              <p className="muted">File: {m.list}</p>
+              <ul>{m.items.map((x, i) => <li key={`${x}${i}`}>{x}</li>)}</ul>
+            </details>
+          ))}
+        </section>
+      ) : null}
       <section className="card">
         <h2>Excel files to fill</h2>
         <p className="muted">Made from your lists as they are now, with dropdowns to choose from. Download, change or add rows, and upload the file above. Upload the price list first: the other files take their cars from it.</p>

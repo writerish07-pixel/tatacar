@@ -176,6 +176,7 @@ export class ControlService implements OnModuleInit, OnModuleDestroy {
       tile('Enquiries today', '#/leads/view/today', lead.count({ where: { AND: [mine, { createdAt: { gte: startOfToday() } }] } }));
       tile('To meet or follow up', '#/leads/view/due', lead.count({ where: { AND: [mine, open, { OR: [{ firstContactAt: null }, { nextFollowUpAt: { lte: endOfToday() } }] }] } }));
       drive('Test drives', 'REQUESTED', 'WAITLISTED', 'SCHEDULED', 'READY', 'OUT');
+      tile('Quotations today', '#/quotations/view/today', quotation.count({ where: { lead: mine, createdAt: { gte: startOfToday() } } }));
       tile('Saved quotations', '#/quotations', quotation.count({ where: { AND: [{ lead: mine }, { lead: open }], status: { in: ['APPROVED', 'PENDING_APPROVAL'] } } }));
       tile('Running bookings', '#/bookings', booking.count({ where: { AND: [bookingScope(user), { status: 'ACTIVE' }] } }));
     } else if (user.role === 'TD_COORDINATOR') {

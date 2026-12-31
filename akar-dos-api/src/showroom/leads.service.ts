@@ -507,28 +507,28 @@ export class LeadsService {
         data: { stage: 'QUOTED', model: item.model, fuel: item.fuel, variant: item.variant, colour: q.colour === NO_COLOUR ? null : q.colour, vehicleType: item.vehicleType, firstContactAt: lead.firstContactAt ?? new Date(), ...(finance ? { purchaseMode: 'LOAN' as const } : {}) },
       });
       await w.finish(['MAKE_QUOTATION', 'FIRST_CONTACT'], leadId);
+      w.refresh(await w.usersWithRole(['GM', 'OWNER']));
       await w.leadLog(leadId, 'QUOTATION', `Version ${version}, ₹${breakdown.total.toLocaleString('en-IN')}${allowed ? '' : ', discount needs approval when booked'}`);
       await w.record('quotation.created', 'quotation', q.id, { total: breakdown.total, additionalDiscount: extra, status: q.status });
       return { id: q.id, status: q.status, total: breakdown.total };
     });
   }
 
-  /** Saved quotations, newest version only. Search by mobile to find a customer's. */
+  /** Saved quotations, newest version only. Search by mobile to find a customer's. The views today and all have every version, also of booked and lost customers. */
   async listQuotations(user: AuthenticatedUser, query: ListDto) {
     const q = query.q?.trim();
     const where: Prisma.QuotationWhereInput = {
       AND: [
         { lead: leadScope(user) },
-        { status: { in: ['APPROVED', 'PENDING_APPROVAL'] } },
+        query.view === 'all' ? {} : query.view === 'today' ? { createdAt: { gte: startOfToday() } } : { status: { in: ['APPROVED', 'PENDING_APPROVAL'] }, lead: { stage: { notIn: ['BOOKED', 'DELIVERED', 'LOST'] } } },
         q ? { lead: { OR: [{ mobile: { contains: q } }, { name: { contains: q, mode: 'insensitive' } }] } } : {},
-        query.view === 'all' ? {} : { lead: { stage: { notIn: ['BOOKED', 'DELIVERED', 'LOST'] } } },
       ],
     };
     const [rows, total] = await this.prisma.$transaction([
       this.prisma.quotation.findMany({
         where, orderBy: { createdAt: 'desc' }, skip: (query.page - 1) * PAGE, take: PAGE,
         select: {
-          id: true, number: true, version: true, model: true, fuel: true, variant: true, colour: true, total: true, status: true, validUntil: true, createdAt: true,
+          id: true, number: true, version: true, model: true, fuel: true, variant: true, colour: true, total: true, status: true, validUntil: true, createdAt: true, createdByName: true,
           lead: { select: { id: true, name: true, mobile: true, stage: true, assignedTo: { select: { name: true } } } },
         },
       }),

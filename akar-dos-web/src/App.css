@@ -56,7 +56,7 @@ details.more-fields { margin-bottom: 16px; } details.more-fields summary { curso
 .btn.main { background: var(--main); border-color: var(--main); color: #fff; }
 .btn.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
 .btn.small { min-height: 38px; padding: 4px 12px; font-size: 0.9rem; }
-.btn.wide { width: 100%; }
+.btn.wide { width: 100%; } .sheet p + .btn.wide, .sheet ul + .btn.wide { margin-bottom: 16px; }
 .btn:disabled { opacity: 0.5; cursor: default; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
 .field { display: block; border: 0; padding: 0; margin: 0 0 16px; min-width: 0; }

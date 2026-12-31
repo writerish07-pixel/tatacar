@@ -6,7 +6,7 @@ import { Bookings, BookingPage } from './screens/Bookings';
 import { Checks, Money, Reports } from './screens/Control';
 import { Leads, LeadPage, NewLead } from './screens/Leads';
 import { Login } from './screens/Login';
-import { QuotationPage, Quotations } from './screens/Quotations';
+import { QuotationPage, Quotations, QuoteRows, type QuoteRow } from './screens/Quotations';
 import { QuoteBuilder } from './screens/QuoteForm';
 import { Imports, Settings, Staff } from './screens/Setup';
 import { Drives, Stock } from './screens/Yard';
@@ -108,7 +108,7 @@ function Route({ hash }: { hash: string }) {
     case 'alerts': return <Alerts />;
     case 'me': return <Me />;
     case 'leads': return id === 'view' ? <Leads key={extra} start={extra} /> : id === 'new' ? <NewLead key={extra ?? 'lead'} toQuote={extra === 'quote'} /> : id && extra === 'quote' ? <QuoteBuilder key={last ?? 'new'} leadId={id} from={last} /> : id ? <LeadPage id={id} /> : <Leads />;
-    case 'quotations': return id ? <QuotationPage id={id} /> : <Quotations />;
+    case 'quotations': return id === 'view' ? <Quotations key={extra} start={extra} /> : id ? <QuotationPage id={id} /> : <Quotations />;
     case 'bookings': return id === 'view' ? <Bookings key={extra} start={extra} /> : id ? <BookingPage id={id} /> : <Bookings />;
     case 'drives': return <Drives />;
     case 'stock': return <Stock />;
@@ -135,6 +135,24 @@ function linkFor(type: string | null, id: string | null): string {
 }
 
 interface Task { id: string; title: string; description: string | null; dueAt: string | null; priority: string; entityType: string | null; entityId: string | null; createdAt: string; completedAt: string | null }
+/** For the owner and GM: what the whole showroom has quoted, and the link that opens a new quotation. */
+function QuotationRecords() {
+  const { data, error, reload } = useLoad<QuoteRow[]>('/quotations?view=all');
+  const [copied, setCopied] = useState(false);
+  const link = `${window.location.origin}/#/leads/new/quote`;
+  return (
+    <section>
+      <h2 className="group">Latest quotations</h2>
+      {!data ? <Loader error={error} onRetry={reload} /> : data.length === 0 ? <p className="muted">No quotation yet.</p> : <QuoteRows rows={data.slice(0, 10)} />}
+      <div className="actions">
+        <a className="btn" href="#/quotations/view/all">All quotation records</a>
+        <button className="btn" onClick={() => void navigator.clipboard.writeText(link).then(() => setCopied(true), () => window.prompt('Copy this link', link))}>{copied ? 'Link copied' : 'Copy link for staff'}</button>
+      </div>
+      <p className="muted">The link opens a new quotation after sign-in with the person's own Login ID.</p>
+    </section>
+  );
+}
+
 function Today() {
   const user = useUser();
   const { data, error, reload } = useLoad<{ actionRequired: Task[]; overdue: Task[]; dueToday: Task[]; completedToday: Task[] }>('/tasks/my-work');
@@ -171,6 +189,7 @@ function Today() {
       {list('Waiting for you', open, 'due')}
       {list('Today', today, 'due')}
       {list('Later', later)}
+      {BOSS.includes(user.role) ? <QuotationRecords /> : null}
       {data.completedToday.length ? <p className="muted">{data.completedToday.length} finished today</p> : null}
     </Page>
   );

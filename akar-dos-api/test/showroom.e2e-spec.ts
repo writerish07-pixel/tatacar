@@ -103,7 +103,7 @@ describe('Showroom journey (e2e)', () => {
         { Model: CAR, Fuel: 'Petrol', Variant: 'XM', Year: 2026, 'Ex-Showroom': 'abc' },
       ],
     });
-    expect(prices).toEqual({ added: 1, updated: 0, errors: [{ row: 3, message: 'Ex-showroom price is not a number' }], notes: [] });
+    expect(prices).toMatchObject({ added: 1, updated: 0, errors: [{ row: 3, message: 'Ex-showroom price is not a number' }] });
     await ok('GM', 'post', '/import/accessories', { rows: [{ Name: `Mats ${RUN}`, Price: 2500 }, { Name: `Cover ${RUN}`, Price: 4000 }] });
     await ok('GM', 'patch', '/settings', { values: { cashLimit: 200000, panAbove: 500000, cancellationCharge: 3000, deliverOnBankOrder: false, bookingDocuments: 'PAN card, address proof' } });
   }, 30000);
@@ -484,6 +484,9 @@ describe('Showroom journey (e2e)', () => {
     expect(await tasksOf('SALES', lead.id)).toEqual([]);
     await refuse(404, 'SALES', 'get', `/leads/${lead.id}`);
     await ok('GM', 'post', `/leads/${lead.id}/lost`, { reason: 'Test' });
+    // The records keep it; the open list does not. Others do not see it.
+    const has = async (who: string, view: string) => (await ok(who, 'get', `/quotations?view=${view}&q=${body.mobile}`)).some((x: { id: string }) => x.id === q.id);
+    expect([await has('GM', 'all'), await has('GM', 'today'), await has('GM', 'open'), await has('SALES', 'all')]).toEqual([true, true, false, false]);
     expect(await prisma.notification.count({ where: { entityId: lead.id, targetUserId: { not: ids.GM } } })).toBe(0);
   });
 
@@ -504,7 +507,7 @@ describe('Showroom journey (e2e)', () => {
     };
     const up = await ok('GM', 'post', '/import/prices', { rows: [row, { ...row, Variant: `Test Smart ${RUN}` }, { ...row, PPL: CAR, Variant: 'Other', ESP: 900000 }, row] });
     expect(up.errors).toEqual([{ row: 3, message: `Test Smart ${RUN} is written under ${car}. Correct the model` }]);
-    expect(up.notes[0]).toContain('written twice');
+    expect(up.notes.join()).toContain('written twice');
     expect(await ok('GM', 'post', '/import/colours', { rows: [{ Variant: row.Variant.toUpperCase(), Color_Name: 'PRISTIN_WHTE' }, { Variant: row.Variant, Color_Name: 'Royale_Blue' }] })).toMatchObject({ updated: 1, errors: [] });
     // Tata's stock sheet writes the model and the colour differently from the price list.
     const vin = `${RUN}SHEET1`;
@@ -590,6 +593,46 @@ describe('Showroom journey (e2e)', () => {
     expect(await unit()).toMatchObject({ status: 'AVAILABLE', heldFor: null });
     const billed = await send('stock', { ...row, Chassis: `BB${vin}`, 'TM Invoice Date': 'BBND', 'MFG YR': null });
     expect(billed).toMatchObject({ added: 0, errors: [] });
+  });
+
+  it('updates by default and removes only when asked to replace', async () => {
+    const car = { Model: CAR, Fuel: 'Petrol', Variant: `Keep ${RUN}`, Year: 2026 };
+    const send = (kind: string, row: object, full = false) => ok('GM', 'post', `/import/${kind}`, { rows: [row], full });
+    const now = async () => {
+      const p = await prisma.priceListItem.findFirstOrThrow({ where: { model: CAR, variant: { equals: `Keep ${RUN}`, mode: 'insensitive' as const } } });
+      return { esp: Number(p.exShowroom), cap: p.salesCap === null ? null : Number(p.salesCap), colours: p.colours, ...Object.fromEntries((p.lines as Array<{ code: string; amount: number }>).map((l) => [l.code, l.amount])) };
+    };
+    await send('prices', { ...car, ESP: 700000, CONSUMER: 10000, RTO: 60000, Insurance: 30000, RSA: 800, 'Charge: Handling': 500, 'Sales Limit': 3000, Colours: 'Red' });
+    const note = await send('prices', { ...car, ESP: 710000, CONSUMER: null, RTO: 61000, Insurance: '', RSA: 0, 'Charge: Handling': null, 'Sales Limit': null, Colours: 'Blue' });
+    expect(await now()).toEqual({ esp: 710000, cap: 3000, colours: ['Red', 'Blue'], 'DISCOUNT:CONSUMER': 10000, 'RTO:NORMAL': 61000, INSURANCE: 30000, 'CHARGE:HANDLING': 500 });
+    expect(note.notes.join()).toContain('They were kept');
+    await send('colours', { Variant: `Keep ${RUN}`, Color_Name: 'Green' });
+    expect((await now()).colours).toEqual(['Red', 'Blue', 'Green']);
+
+    const before = await ok('GM', 'get', '/settings');
+    await send('coatings', { Coating: 'Wax', Price: 900 });
+    await send('banks', { Bank: `Bank ${RUN}` });
+    const after = await ok('GM', 'get', '/settings');
+    expect(after.coatings).toBe(`${before.coatings}\nWax: 900`);
+    expect(after.loanBanks).toBe(`${before.loanBanks}\nBank ${RUN}`);
+    await ok('GM', 'patch', '/settings', { values: { coatings: before.coatings, loanBanks: before.loanBanks } });
+
+    const vin = `KEEP${RUN}`;
+    const unit = { ...car, 'Chassis No': vin, Colour: 'Red', 'Stock Date': '2026-12-01' };
+    await send('stock', { ...unit, Status: 'Blocked', Location: 'Yard 2' });
+    await send('stock', { ...unit, Colour: 'Blue', Location: '' });
+    expect(await prisma.inventoryUnit.findUniqueOrThrow({ where: { vin } })).toMatchObject({ status: 'BLOCKED', location: 'Yard 2', colour: 'Blue' });
+
+    const gaps = await ok('GM', 'get', '/missing');
+    expect(gaps.find((g: { what: string }) => g.what.startsWith('Without discount limits')).items).not.toContain(`Keep ${RUN} 2026`);
+    await refuse(403, 'SALES', 'get', '/missing');
+    // Replace takes the row as it is.
+    const others = await prisma.priceListItem.findMany({ where: { active: true }, select: { id: true } });
+    const replaced = await send('prices', { ...car, ESP: 720000, CONSUMER: null, RTO: 61000, Insurance: null, 'Sales Limit': null }, true);
+    expect(replaced.notes.join()).toContain('can no longer be quoted');
+    expect(await now()).toEqual({ esp: 720000, cap: null, colours: ['Red', 'Blue', 'Green'], 'RTO:NORMAL': 61000 });
+    expect(await prisma.priceListItem.count({ where: { active: true } })).toBe(1);
+    await prisma.priceListItem.updateMany({ where: { id: { in: others.map((o) => o.id) } }, data: { active: true } });
   });
 
   it('makes Excel files with dropdowns from the live lists', async () => {
