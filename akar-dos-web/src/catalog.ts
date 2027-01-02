@@ -36,10 +36,17 @@ export function emi({ amount = 0, months = 0, rate = 0 }: { amount?: number; mon
   return r ? (amount * r) / (1 - (1 + r) ** -months) : amount / months;
 }
 
+const sameCar = (x: { model: string; fuel: string; variant: string; modelYear: number }, car: { model: string; fuel: string; variant: string; modelYear: number }) =>
+  eq(x.model, car.model) && eq(x.fuel, car.fuel) && eq(x.variant, car.variant) && x.modelYear === car.modelYear;
+
+/** Free cars of this model, variant and year. A colour narrows it to that colour. */
+export function freeOf(cat: Pick<Catalog, 'stock'>, car: { model: string; fuel: string; variant?: string; modelYear?: number; colour?: string }): number {
+  return cat.stock.filter((u) => u.status === 'AVAILABLE' && eq(u.model, car.model) && eq(u.fuel, car.fuel) && (!car.variant || eq(u.variant, car.variant)) && (car.modelYear === undefined || u.modelYear === car.modelYear) && (!car.colour || eq(u.colour, car.colour))).reduce((n, u) => n + u.count, 0);
+}
+
 /** Every colour one exact car comes in, from the price list and the stock, with the number free now. */
 export function coloursOf(cat: Pick<Catalog, 'prices' | 'stock'>, car: { model: string; fuel: string; variant: string; modelYear: number }): Array<{ colour: string; free: number }> {
-  const fits = (x: { model: string; fuel: string; variant: string; modelYear: number }) => eq(x.model, car.model) && eq(x.fuel, car.fuel) && eq(x.variant, car.variant) && x.modelYear === car.modelYear;
-  const units = cat.stock.filter(fits);
-  return uniq([...units.map((u) => u.colour), ...cat.prices.filter(fits).flatMap((p) => p.colours)])
+  const units = cat.stock.filter((x) => sameCar(x, car));
+  return uniq([...units.map((u) => u.colour), ...cat.prices.filter((x) => sameCar(x, car)).flatMap((p) => p.colours)])
     .map((colour) => ({ colour, free: units.filter((u) => eq(u.colour, colour) && u.status === 'AVAILABLE').reduce((n, u) => n + u.count, 0) }));
 }

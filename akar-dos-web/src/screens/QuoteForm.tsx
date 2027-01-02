@@ -1,14 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
 import { post } from '../api';
-import { cascade, Dropdowns, modelLevels, variantLevel, yearLevel, type Chosen, type Level } from '../cascade';
-import { accessoriesFor, coloursOf, emi, NO_COLOUR, useCatalog, type Line, type Price } from '../catalog';
+import { cascade, Dropdowns, type Chosen, type Level } from '../cascade';
+import { accessoriesFor, coloursOf, emi, freeOf, NO_COLOUR, useCatalog, type Line, type Price } from '../catalog';
 import { Choice, day, Empty, Field, go, inr, isoDay, Loader, Page, Problem, useAction, useLoad } from '../ui';
 import { AccessoryPicker, BillTable, type Breakdown, type Finance, type Quotation } from './Quotations';
 
 type Option = Price & { colour: string; free: number };
+const stockNote = (free: number) => (free ? `${free} free` : 'waiting list');
 const CAR: Array<Level<Option>> = [
-  ...modelLevels<Option>(), variantLevel<Option>(), yearLevel<Option>(),
-  { key: 'colour', label: 'Colour', of: (r) => [r.colour.toLowerCase(), r.colour === NO_COLOUR ? 'Not decided yet' : `${r.colour} (${r.free ? `${r.free} free` : 'waiting list'})`] },
+  { key: 'model', label: 'Model', of: (r) => [r.model.toLowerCase(), r.model] },
+  { key: 'fuel', label: 'Fuel', of: (r) => [r.fuel.toLowerCase(), r.fuel] },
+  { key: 'variant', label: 'Variant', of: (r) => [r.variant.toLowerCase(), r.variant] },
+  { key: 'year', label: 'Year', of: (r) => [String(r.modelYear), String(r.modelYear)] },
+  { key: 'colour', label: 'Colour', of: (r) => [r.colour.toLowerCase(), r.colour === NO_COLOUR ? 'Not decided yet' : `${r.colour} (${stockNote(r.free)})`] },
 ];
 
 /** Keeps only choices this car has and whose conditions are met, and always one type of registration. */
@@ -119,7 +123,11 @@ function Form({ leadId, lead, cat, old }: { leadId: string; lead: { name: string
           <section className="card">
             <h2>Car</h2>
             <Dropdowns rows={rows} levels={CAR} chosen={chosen} onChange={setChosen} />
-            {item ? <p className="muted">Ex-showroom price <b>{inr(item.exShowroom)}</b></p> : null}
+            {item ? <p className="muted">Ex-showroom price <b>{inr(item.exShowroom)}</b>. {colour && colour !== NO_COLOUR ? `${stockNote(item.free)} in ${colour}.` : `${freeOf(cat, item)} free of this variant.`}</p> : <p className="muted">Every model, variant and colour in the price list is in the lists above. Free stock is shown for each colour.</p>}
+            <details className="more-fields" open>
+              <summary>Available stock</summary>
+              <StockList cat={cat} onPick={setChosen} />
+            </details>
           </section>
           {item && !lines ? <Loader error={loaded.error} onRetry={loaded.reload} /> : null}
           {item && lines ? (
@@ -192,5 +200,21 @@ function Form({ leadId, lead, cat, old }: { leadId: string; lead: { name: string
         </div>
       ) : null}
     </Page>
+  );
+}
+
+/** Every priced car and colour, with the free stock of that model, variant and colour. */
+function StockList({ cat, onPick }: { cat: NonNullable<ReturnType<typeof useCatalog>['data']>; onPick: (c: Chosen) => void }) {
+  const lines = cat.prices.flatMap((p) => coloursOf(cat, p).map((c) => ({ ...p, ...c })));
+  if (!lines.length) return <p className="muted">No colour is listed for this choice. Upload the colour list, or choose Not decided yet.</p>;
+  return (
+    <div className="rows stockpick">
+      {lines.map((c) => (
+        <button type="button" className="row" key={`${c.id}|${c.colour}`} onClick={() => onPick({ model: c.model.toLowerCase(), fuel: c.fuel.toLowerCase(), variant: c.variant.toLowerCase(), year: String(c.modelYear), colour: c.colour.toLowerCase() })}>
+          <span><b>{c.model} {c.variant}</b><small>{c.fuel}, {c.modelYear}, {c.colour}</small></span>
+          <small className="right">{stockNote(c.free)}</small>
+        </button>
+      ))}
+    </div>
   );
 }

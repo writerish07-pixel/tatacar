@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import readXlsxFile from 'read-excel-file/universal-single-thread';
 import { strFromU8, unzipSync } from 'fflate';
 import { get, patch, post, type Role } from '../api';
@@ -48,9 +48,23 @@ function branches(people: Person[]): Placed[][] {
   return sellers.filter((x) => !seniorOf(x)).map((x) => branch(x, 0));
 }
 
+/** Staff can be more than one page. The password is set on the person, so every login must be listed. */
+function useStaff() {
+  const live = useLoad<Person[]>('/users?page=1&pageSize=100&sortOrder=asc');
+  const [more, setMore] = useState<Person[] | null>(null);
+  const pages = live.meta.totalPages ?? 1;
+  useEffect(() => {
+    if (!live.data || pages < 2) { setMore(null); return; }
+    let stale = false;
+    void Promise.all(Array.from({ length: pages - 1 }, (_, i) => get<Person[]>(`/users?page=${i + 2}&pageSize=100&sortOrder=asc`))).then((rest) => { if (!stale) setMore(rest.flat()); });
+    return () => { stale = true; };
+  }, [live.data, pages]);
+  return { ...live, data: live.data && (pages < 2 || more) ? [...live.data, ...(more ?? [])] : null };
+}
+
 export function Staff() {
   const me = useUser();
-  const { data, error, reload } = useLoad<Person[]>('/users?pageSize=100&sortOrder=asc');
+  const { data, error, reload } = useStaff();
   const [edit, setEdit] = useState<Person | 'new' | null>(null);
   const [limits, setLimits] = useState<Record<string, string>>({});
   const save = useAction();

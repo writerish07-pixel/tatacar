@@ -522,7 +522,7 @@ export class LeadsService {
     const where: Prisma.QuotationWhereInput = {
       AND: [
         { lead: leadScope(user) },
-        query.view === 'all' ? {} : query.view === 'today' ? { createdAt: { gte: startOfToday() } } : { status: { in: ['APPROVED', 'PENDING_APPROVAL'] }, lead: { stage: { notIn: ['BOOKED', 'DELIVERED', 'LOST'] } } },
+        query.view === 'all' ? {} : query.view === 'today' ? { createdAt: { gte: startOfToday() } } : query.view === 'incomplete' ? { status: { in: ['APPROVED', 'PENDING_APPROVAL'] }, colour: NO_COLOUR, lead: { stage: { notIn: ['BOOKED', 'DELIVERED', 'LOST'] } } } : { status: { in: ['APPROVED', 'PENDING_APPROVAL'] }, colour: { not: NO_COLOUR }, lead: { stage: { notIn: ['BOOKED', 'DELIVERED', 'LOST'] } } },
         q ? { lead: { OR: [{ mobile: { contains: q } }, { name: { contains: q, mode: 'insensitive' } }] } } : {},
       ],
     };

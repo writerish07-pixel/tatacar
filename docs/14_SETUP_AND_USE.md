@@ -50,6 +50,7 @@
    - **Replace** also removes what is not in the file. Allotted cars, demo cars, staff, enquiries and dealer details are never removed. If a row has a problem, nothing is removed.
 
    Several files can be chosen together. Rows with problems are listed; the rest go in. **Missing data** on the same screen lists what still has to be filled in: cars without a price, scheme, limit or colour, jobs with nobody, people without a senior and empty dealer details.
+   A person signs in with the Login ID on Staff. After the owner or GM sets a new password, that new password is the one that works. The same is true when a staff file writes a new password for someone already in the app.
    **Scheme letters.** Upload Tata's monthly PDF, one for petrol, diesel and CNG and one for electric, on the dashboard or in **Scheme letters**.
    - The app reads the offer tables, the dates and the corporate, SSS and SBI YONO tables. It works on the owner's own device and server; no outside service sees the letter. A scan (a picture) cannot be read.
    - Every line is checked against the **Max offer** printed in the letter. A line that does not add up is not used. The same check finds the cars where only one of exchange, scrap and loyalty is allowed.
@@ -71,7 +72,8 @@
 - The dashboard has **New quotation** for everyone who sells, the owner included. The owner and GM choose who looks after the customer: **Me** (no salesperson is told) or a salesperson. After a trial, mark the enquiry lost with the reason Test.
 - **Records:** the owner's and GM's dashboard shows the latest quotations of everyone. **Quotations**, tab **All records**, has every version, also of booked and lost customers.
 - **Link for staff:** `https://<address>/#/leads/new/quote` opens a new quotation after sign-in. The owner's dashboard has a button to copy it. Each person signs in with their own Login ID, so every record has a name.
-- **Change quotation** makes a new version with the same choices. The colour can wait until booking.
+- **Change quotation** makes a new version with the same choices. The colour can wait until booking. A quotation saved with **Not decided yet** is listed under **Quotations**, tab **Incomplete**, until a colour is chosen.
+- The quotation lists every model, variant and colour in the price list. Each colour shows how many cars of that model, variant and colour are free in stock.
 - **Customer details** fills PAN, address and so on for the quotation, proforma invoice and booking form. The proforma opens only when the discount is approved.
 
 ### Who reports to whom

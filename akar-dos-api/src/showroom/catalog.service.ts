@@ -470,10 +470,20 @@ export class CatalogService {
 
   private async colourRow(_actor: AuthenticatedUser, r: RowReader, list: Upload): Promise<null> {
     const variant = r.need('Variant', ...VARIANT);
-    const key = variantKey(variant);
-    if (!list.colours.has(key) && !list.prices.some((p) => variantKey(p.variant) === key)) list.note('in the colour list but not in the price list', variant);
+    const model = r.text(...MODEL);
+    const fuel = r.text(...FUEL);
+    // Model and fuel keep "Pure" of one car from taking the colours of another.
+    const key = model ? `${firstWord(model)}|${fuel ? fuelName(fuel).toLowerCase() : ''}|${variantKey(variant)}` : variantKey(variant);
+    const known = list.prices.some((p) => this.colourFits(p, key));
+    if (!list.colours.has(key) && !known) list.note('in the colour list but not in the price list', variant);
     list.colours.set(key, [...(list.colours.get(key) ?? []), ...colourList(r.need('Colour', 'colorname', 'colourname', 'colour', 'color', 'colours'))]);
     return null;
+  }
+
+  private colourFits(price: { model: string; fuel: string; variant: string }, key: string): boolean {
+    if (!key.includes('|')) return variantKey(price.variant) === key;
+    const [model, fuel, variant] = key.split('|');
+    return firstWord(price.model) === model && (!fuel || price.fuel.toLowerCase() === fuel) && variantKey(price.variant) === variant;
   }
 
   private async bankRow(_actor: AuthenticatedUser, r: RowReader, list: Upload): Promise<'updated' | null> {
@@ -502,7 +512,7 @@ export class CatalogService {
   private async finishUpload(actor: AuthenticatedUser, kind: ImportKind, list: Upload, result: ImportResult): Promise<void> {
     if (kind === 'colours') {
       for (const [key, colours] of list.colours) {
-        const items = list.prices.filter((p) => variantKey(p.variant) === key);
+        const items = list.prices.filter((p) => this.colourFits(p, key));
         for (const p of items) await this.prisma.priceListItem.update({ where: { id: p.id }, data: { colours: colourList([...(list.replace ? [] : (p.colours ?? [])), ...colours].join('/')) } });
         result.updated += items.length;
       }
@@ -579,7 +589,10 @@ export class CatalogService {
         if (team > 0) throw new RowError(`${team} people report to ${existing.name}. Put them under someone else first`);
       }
       const clear = existing.role !== role && !seniorId ? { teamLeaderId: null, managerId: null } : {};
-      await this.prisma.user.update({ where: { id: existing.id }, data: { ...data, ...clear } });
+      const password = r.text('password');
+      if (password && password.length < 8) throw new RowError('Password must have at least 8 characters');
+      await this.prisma.user.update({ where: { id: existing.id }, data: { ...data, ...clear, ...(password ? { passwordHash: await this.passwords.hash(password) } : {}) } });
+      if (password) await this.prisma.userSession.updateMany({ where: { userId: existing.id, revokedAt: null }, data: { revokedAt: new Date() } });
       return 'updated';
     }
     const password = r.need('Password', 'password');
