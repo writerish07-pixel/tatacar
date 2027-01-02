@@ -1,6 +1,8 @@
-import { ExecutionContext, Injectable, UnauthorizedException } from '@nestjs/common';
+import { ExecutionContext, ForbiddenException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { AuthGuard } from '@nestjs/passport';
+import { BEFORE_OWN_PASSWORD_KEY } from '../decorators/before-own-password.decorator';
+import type { AuthenticatedUser } from '../types';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 
 /**
@@ -24,9 +26,13 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
     return super.canActivate(context);
   }
 
-  handleRequest<TUser>(err: unknown, user: TUser): TUser {
+  handleRequest<TUser>(err: unknown, user: TUser, _info: unknown, context: ExecutionContext): TUser {
     if (err || !user) {
       throw new UnauthorizedException('Authentication required');
+    }
+    const open = () => this.reflector.getAllAndOverride<boolean>(BEFORE_OWN_PASSWORD_KEY, [context.getHandler(), context.getClass()]);
+    if ((user as unknown as AuthenticatedUser).mustChangePassword && !open()) {
+      throw new ForbiddenException('Choose your own password first');
     }
     return user;
   }

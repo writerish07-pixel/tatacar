@@ -1,10 +1,9 @@
-import { IsEmail, IsEnum, IsInt, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { IsEmail, IsEnum, IsInt, IsNumber, IsOptional, IsString, Max, MaxLength, Min, MinLength } from 'class-validator';
 import { UserRole, VehicleType } from '@prisma/client';
+import { IsLoginId, IsNewPassword } from '../../common/logins';
 
 export class CreateUserDto {
-  @IsString()
-  @Matches(/^[A-Z0-9_]+$/, { message: 'salesTeamId must be uppercase letters, digits or underscore' })
-  @MaxLength(64)
+  @IsLoginId()
   salesTeamId!: string;
 
   @IsString()
@@ -12,9 +11,7 @@ export class CreateUserDto {
   @MaxLength(120)
   name!: string;
 
-  @IsString()
-  @MinLength(8)
-  @MaxLength(72)
+  @IsNewPassword()
   password!: string;
 
   @IsEnum(UserRole)

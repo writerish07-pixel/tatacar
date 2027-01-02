@@ -455,6 +455,87 @@ describe('Showroom journey (e2e)', () => {
     expect((await prisma.priceListItem.findUniqueOrThrow({ where: { id: item.id } })).colours).toHaveLength(6);
   });
 
+  it('gives a login that works as it was handed over, and asks for an own password first', async () => {
+    const id = `LOG_${RUN}`;
+    const login = (userId: string, password: string) => request(app.getHttpServer()).post('/api/v1/auth/login').send({ userId, password });
+    const enter = async (userId: string, password: string) => { const r = await login(userId, password); expect([r.status, r.body.error?.message]).toEqual([200, undefined]); tokens.NEW = r.body.data.accessToken; return r.body.data.user; };
+    const { id: person } = await ok('GM', 'post', '/users', { salesTeamId: id, name: `Login ${RUN}`, password: ' first1234 ', role: 'RECEPTION' });
+    try {
+      // Copied with a space, small letters, a space or dash for _. Never a wildcard.
+      for (const typed of [id, ` ${id.toLowerCase()} `, id.replace('_', ' '), id.replace('_', '-')]) await enter(typed, 'first1234 ');
+      expect(await Promise.all([login(id.replace('_', '%'), 'first1234'), login('LOG_%', 'first1234'), login(id, 'First1234')]).then((all) => all.map((r) => r.status))).toEqual([401, 401, 401]);
+
+      expect((await enter(id, 'first1234')).mustChangePassword).toBe(true);
+      expect(await refuse(403, 'NEW', 'get', '/dashboard')).toBe('Choose your own password first');
+      await refuse(400, 'NEW', 'post', '/auth/password', { next: 'first1234' });
+      await refuse(400, 'NEW', 'post', '/auth/password', { next: 'with space' });
+      const own = await ok('NEW', 'post', '/auth/password', { next: 'MyOwn#2030' });
+      expect(own.user.mustChangePassword).toBe(false);
+      tokens.NEW = own.accessToken;
+      await ok('NEW', 'get', '/dashboard');
+      await refuse(400, 'NEW', 'post', '/auth/password', { next: 'another123' }); // Now the old one is asked.
+      expect((await login(id, 'first1234')).status).toBe(401);
+
+      // The ID can be changed, but not to one in use. Only the owner and GM may.
+      expect(await refuse(409, 'GM', 'patch', `/users/${person}`, { salesTeamId: 'SALES_01' })).toContain('already belongs to');
+      await refuse(403, 'SALES', 'patch', `/users/${person}`, { salesTeamId: `HA_${RUN}` });
+      expect((await ok('GM', 'patch', `/users/${person}`, { salesTeamId: `new-${RUN.toLowerCase()}`, password: 'second1234' })).salesTeamId).toBe(`NEW_${RUN}`);
+      await refuse(403, 'NEW', 'get', '/dashboard');
+      expect((await enter(`NEW_${RUN}`, 'second1234')).mustChangePassword).toBe(true);
+      await ok('GM', 'patch', `/users/${person}`, { status: 'INACTIVE' });
+      expect((await login(`NEW_${RUN}`, 'second1234')).body.error.message).toContain('switched off');
+    } finally {
+      await prisma.user.update({ where: { id: person }, data: { status: 'INACTIVE' } });
+      delete tokens.NEW;
+    }
+  }, 30000); // Checking a password is slow on purpose.
+
+  it('makes logins and adds people from Excel files', async () => {
+    const sheet = async (kind: string, name: string) => {
+      const wb = new Workbook();
+      await wb.xlsx.load(Buffer.from((await ok('GM', 'get', `/templates/${kind}`)).base64, 'base64') as unknown as ArrayBuffer);
+      return wb.getWorksheet(name)!;
+    };
+    const login = async (userId: string, password: string) => (await request(app.getHttpServer()).post('/api/v1/auth/login').send({ userId, password })).body.data?.user;
+    const [A, B] = [`XA_${RUN}`, `XB_${RUN}`];
+    const empty = await sheet('newstaff', 'New staff');
+    expect([empty.rowCount, (empty.getRow(1).values as string[]).slice(1)]).toEqual([1, ['Name', 'Job', 'Reports To', 'New Login ID', 'First Password', 'Sells', 'Discount Limit']]);
+    const row = (Name: string, Job: string, to: string, login: string, more = {}) => ({ Name, Job, 'Reports To': to, 'New Login ID': login, 'First Password': 'excel1234', Sells: 'EV and PV', ...more });
+    const rows = [
+      row(`Lead ${RUN}`, 'Team Leader', 'PV_MANAGER_01 - PV Manager', A.toLowerCase()), row(`Seller ${RUN}`, 'Sales consultant', A, B, { 'Discount Limit': 4000, 'First Password': 12345678 }),
+      row('Somebody', 'Sales consultant', A, 'SALES_01'), row('Short', 'Cashier Manager', '', `XC_${RUN}`, { 'First Password': 'abc' }), row('Spaces', 'Cashier Manager', '', `XD_${RUN}`, { 'First Password': 'abc  12345' }), row('Job', 'Driver', '', `XE_${RUN}`),
+    ];
+    try {
+      const made = await ok('GM', 'post', '/import/newstaff', { rows });
+      expect([made.added, made.errors.map((e: { row: number; message: string }) => `${e.row} ${e.message}`)]).toEqual([2, ['already belongs to', 'at least 8 characters', 'cannot have a space', 'Job must be one of'].map((m, i) => expect.stringMatching(new RegExp(`^${i + 4} .*${m}`)))]);
+      expect(await login(B, '12345678')).toMatchObject({ role: 'SALES', mustChangePassword: true });
+
+      // The file for people already there: names are fixed, two columns are open.
+      const ws = await sheet('logins', 'Login IDs and passwords');
+      expect((ws.getRow(1).values as string[]).slice(1)).toEqual(['Staff Name', 'Job', 'Reports To', 'Current Login ID', 'New Login ID', 'New Password']);
+      const at = (ws.getColumn(4).values as string[]).indexOf(B);
+      expect([1, 2, 3].map((c) => ws.getCell(at, c).value)).toEqual([`Seller ${RUN}`, 'Sales consultant', `Lead ${RUN}`]);
+      expect([(ws as unknown as { sheetProtection: { sheet: boolean } }).sheetProtection.sheet, ws.getCell(at, 1).protection?.locked ?? true, ws.getCell(at, 5).protection.locked]).toEqual([true, true, false]);
+      const fill = (now: string, id: string | null, pass: string | null) => ({ 'Staff Name': 'Ignored', Job: 'Owner', 'Reports To': '', 'Current Login ID': now, 'New Login ID': id, 'New Password': pass });
+      const done = await ok('GM', 'post', '/import/logins', { rows: [fill(A, null, null), fill(B, `XZ_${RUN}`, 'bulk12345'), fill(A, 'SALES_01', null), fill('NOBODY_HERE', null, 'bulk12345'), fill('GM_01', null, 'bulk12345')] });
+      expect([done.updated, done.errors.map((e: { row: number }) => e.row)]).toEqual([1, [4, 5, 6]]);
+      expect([await login(B, 'bulk12345'), await login(`XZ_${RUN}`, '12345678')]).toEqual([undefined, undefined]);
+      expect(await login(`XZ_${RUN}`, 'bulk12345')).toMatchObject({ name: `Seller ${RUN}`, role: 'SALES', mustChangePassword: true });
+
+      // The whole staff file gives a password too, but never over one that a person chose.
+      const staff = (pass: string) => ok('GM', 'post', '/import/staff', { rows: [{ 'Login ID': `XZ_${RUN}`, Name: `Seller ${RUN}`, Role: 'SALES', Password: pass }] });
+      await staff('third12345');
+      expect(await login(`XZ_${RUN}`, 'third12345')).toBeTruthy();
+      await prisma.user.update({ where: { salesTeamId: `XZ_${RUN}` }, data: { mustChangePassword: false } });
+      expect((await staff('fourth12345')).notes.join(' ')).toContain('password of their own');
+      expect(await login(`XZ_${RUN}`, 'third12345')).toBeTruthy();
+      await refuse(403, 'TL', 'post', '/import/logins', { rows: [fill('SALES_01', null, 'bulk12345')] });
+      await refuse(403, 'TL', 'get', '/templates/logins');
+    } finally {
+      await prisma.user.updateMany({ where: { name: { in: [`Lead ${RUN}`, `Seller ${RUN}`] } }, data: { status: 'INACTIVE' } });
+    }
+  }, 30000); // Checking a password is slow on purpose.
+
   it('keeps the reporting line GM, sales manager, team leader, salesperson', async () => {
     const add = (id: string, role: string, reportsToId?: string) => ok('GM', 'post', '/users', { salesTeamId: `${id}${RUN}`.toUpperCase(), name: `${id} ${RUN}`, password: 'longenough1', role, reportsToId });
     const sm = await add('SM', 'PV_MANAGER', ids.GM);
@@ -478,6 +559,7 @@ describe('Showroom journey (e2e)', () => {
     // A salesperson straight under the manager: that manager approves, not other managers.
     const login = await request(app.getHttpServer()).post('/api/v1/auth/login').send({ userId: `S2${RUN}`.toUpperCase(), password: 'longenough1' });
     tokens.TWO = login.body.data.accessToken;
+    tokens.TWO = (await ok('TWO', 'post', '/auth/password', { next: 'longenough2' })).accessToken;
     await ok('GM', 'patch', `/users/${sm.id}`, { discountCap: 9000 });
     const q = await ok('TWO', 'post', `/leads/${lead.id}/quotations`, await quoteBody({ additionalDiscount: 3000 }));
     const b = await ok('TWO', 'post', '/bookings', { quotationId: q.id, purchaseMode: 'OWN_FUNDS' });

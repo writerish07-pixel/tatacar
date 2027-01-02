@@ -1,7 +1,12 @@
 import { IsEnum, IsNumber, IsOptional, IsString, Max, MaxLength, Min, MinLength } from 'class-validator';
 import { UserRole, UserStatus, VehicleType } from '@prisma/client';
+import { IsLoginId, IsNewPassword } from '../../common/logins';
 
 export class UpdateUserDto {
+  @IsOptional()
+  @IsLoginId()
+  salesTeamId?: string;
+
   @IsOptional()
   @IsString()
   @MinLength(2)
@@ -23,11 +28,9 @@ export class UpdateUserDto {
   @Max(10000000)
   discountCap?: number;
 
-  /** Sets a new password and signs the person out everywhere. */
+  /** Sets a new password, which the person must change, and signs them out everywhere. */
   @IsOptional()
-  @IsString()
-  @MinLength(8)
-  @MaxLength(72)
+  @IsNewPassword()
   password?: string;
 
   @IsOptional()

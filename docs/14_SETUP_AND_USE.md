@@ -50,7 +50,14 @@
    - **Replace** also removes what is not in the file. Allotted cars, demo cars, staff, enquiries and dealer details are never removed. If a row has a problem, nothing is removed.
 
    Several files can be chosen together. Rows with problems are listed; the rest go in. **Missing data** on the same screen lists what still has to be filled in: cars without a price, scheme, limit or colour, jobs with nobody, people without a senior and empty dealer details.
-   A person signs in with the Login ID on Staff. After the owner or GM sets a new password, that new password is the one that works. The same is true when a staff file writes a new password for someone already in the app.
+
+   **Logins for staff.** A person signs in with the Login ID, not with the name.
+   - **One person:** in **Staff** press the name, change the Login ID if you like, write a password or press **Make a password**, and save. The app then shows the address, Login ID and password once, to copy and give to that person.
+   - **Many people:** download **Login IDs and passwords** in Staff. It has everyone in the app; only the two yellow columns can be filled. Upload it under **Upload lists**. Rows left empty are not changed.
+   - **New people:** download **New staff**, an empty sheet with job and senior from dropdowns, and upload it the same way. A Login ID already in use is refused.
+   - A password given by someone else works only until the first sign-in. The person must then choose their own before anything else opens. Later they change it by pressing their name.
+   - Someone who forgot the password gets a new one from the owner or GM. Nobody can look up a password, and after 10 wrong tries a login waits up to 15 minutes.
+   - The **Staff** list shows who has not signed in yet. The whole staff file can also give passwords, but it never replaces one that a person chose.
    **Scheme letters.** Upload Tata's monthly PDF, one for petrol, diesel and CNG and one for electric, on the dashboard or in **Scheme letters**.
    - The app reads the offer tables, the dates and the corporate, SSS and SBI YONO tables. It works on the owner's own device and server; no outside service sees the letter. A scan (a picture) cannot be read.
    - Every line is checked against the **Max offer** printed in the letter. A line that does not add up is not used. The same check finds the cars where only one of exchange, scrap and loyalty is allowed.

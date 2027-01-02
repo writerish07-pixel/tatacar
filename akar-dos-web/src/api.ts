@@ -2,7 +2,7 @@
 export type Role =
   | 'OWNER' | 'GM' | 'EV_MANAGER' | 'PV_MANAGER' | 'TL' | 'SALES' | 'RECEPTION' | 'FINANCE_MANAGER' | 'CASHIER_MANAGER' | 'ACCOUNTS_MANAGER'
   | 'ACCESSORIES_MANAGER' | 'PDI_MANAGER' | 'TD_COORDINATOR' | 'INSURANCE_EXEC' | 'RTO_EXEC' | 'CRM_EXEC';
-export interface AuthUser { id: string; salesTeamId: string; name: string; role: Role }
+export interface AuthUser { id: string; salesTeamId: string; name: string; role: Role; mustChangePassword?: boolean }
 interface Session { accessToken: string; refreshToken: string; user: AuthUser }
 export interface Meta { page?: number; total?: number; totalPages?: number }
 
@@ -75,6 +75,8 @@ export async function apiFull<T>(path: string, method = 'GET', body?: unknown): 
     | null;
   if (!json) throw new ApiError('The server did not answer. Try again.', res.status);
   if (!json.success) {
+    // The owner has just given this person a new password: they sign in with it.
+    if (res.status === 403 && json.error.message === 'Choose your own password first' && !session()?.user.mustChangePassword) saveSession(null);
     if (res.status === 429) throw new ApiError('Too many tries. Wait a few minutes.', 429);
     throw new ApiError(json.error.details?.[0]?.message ?? json.error.message, res.status);
   }

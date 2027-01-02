@@ -1,12 +1,13 @@
 import { Injectable } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { Workbook, type DataValidation, type Worksheet } from 'exceljs';
+import { JOBS } from '../common/logins';
 import { PrismaService } from '../prisma/prisma.service';
 import { PRICE_COLUMNS } from './pricing.columns';
 import type { PriceLine } from './pricing.engine';
 import { SETTING_NAMES, SettingsService } from './settings.service';
 
-export const TEMPLATE_KINDS = ['prices', 'stock', 'staff', 'details', 'leads'] as const;
+export const TEMPLATE_KINDS = ['prices', 'stock', 'staff', 'newstaff', 'logins', 'details', 'leads'] as const;
 export type TemplateKind = (typeof TEMPLATE_KINDS)[number];
 
 const TATA = ['Altroz', 'Curvv', 'Harrier', 'Nexon', 'Punch', 'Safari', 'Sierra', 'Tiago', 'Tigor'];
@@ -87,6 +88,8 @@ function rule(ws: Worksheet, heading: string, r: Rule): void {
 const pick = (formula: string, error = 'Choose from the list.'): Rule => ({ type: 'list', formulae: [formula], error });
 /** A list that a new name may be added to, after Excel asks. */
 const pickOrNew = (formula: string, what: string): Rule => ({ type: 'list', formulae: [formula], errorStyle: 'warning', error: `This ${what} is not in the list. Say Yes only if it is really new and you have checked the spelling.` });
+const loginRule = (col: string): Rule => ({ type: 'custom', formulae: [`AND(LEN($${col}2)>=3,ISERROR(FIND(" ",$${col}2)),COUNTIF($${col}$2:$${col}$${LAST},$${col}2)=1)`], error: 'At least 3 letters, digits or _, no spaces, and different for each person.' });
+const passwordRule = (col: string): Rule => ({ type: 'custom', formulae: [`AND(LEN($${col}2)>=8,LEN($${col}2)<=72,ISERROR(FIND(" ",$${col}2)))`], error: 'At least 8 characters, no spaces.' });
 const money: Rule = { type: 'decimal', operator: 'greaterThanOrEqual', formulae: [0], error: 'Write an amount in digits only.' };
 /** The next choice for a key. With no entry for the key, `otherwise` is offered. */
 const next = (name: string, key: string, otherwise?: string): string => {
@@ -108,7 +111,7 @@ export class TemplatesService {
 
   async make(kind: TemplateKind): Promise<{ name: string; base64: string }> {
     const book = new Book();
-    const name = await { prices: () => this.prices(book), stock: () => this.stock(book), staff: () => this.staff(book), details: () => this.details(book), leads: () => this.leads(book) }[kind]();
+    const name = await { prices: () => this.prices(book), stock: () => this.stock(book), staff: () => this.staff(book), newstaff: () => this.newStaff(book), logins: () => this.logins(book), details: () => this.details(book), leads: () => this.leads(book) }[kind]();
     return { name: `${name}.xlsx`, base64: await book.file() };
   }
 
@@ -257,20 +260,76 @@ export class TemplatesService {
     const ws = book.sheet('Staff', [['Login ID', 20], ['Name', 28], ['Role', 24], ['Vehicle Type', 14], ['Reports To', 20], ['Discount Limit', 14], ['Password', 18]],
       people.sort((a, b) => place(a.role) - place(b.role)).map((p) => [p.salesTeamId, p.name, p.role, p.vehicleType, idOf.get(p.teamLeaderId ?? p.managerId ?? '') ?? null, Number(p.discountCap ?? 0), null]));
     ws.getColumn(7).numFmt = '@';
-    rule(ws, 'Login ID', { type: 'custom', formulae: [`AND(LEN($A2)>=3,ISERROR(FIND(" ",$A2)),COUNTIF($A$2:$A$${LAST},$A2)=1)`], error: 'At least 3 letters, digits or _, no spaces, and different for each person.' });
+    rule(ws, 'Login ID', loginRule('A'));
     rule(ws, 'Role', pick('Jobs'));
     rule(ws, 'Vehicle Type', pick('Sells'));
     rule(ws, 'Reports To', pick(`OFFSET($A$2,0,0,MAX(1,COUNTA($A$2:$A$${LAST})),1)`, 'Choose a Login ID from the first column.'));
     rule(ws, 'Discount Limit', money);
-    rule(ws, 'Password', { type: 'textLength', operator: 'between', formulae: [8, 72], error: 'At least 8 characters.' });
+    rule(ws, 'Password', passwordRule('G'));
     book.notes([
       ['Only these are typed', 'Login ID, name, discount limit and first password. The rest is chosen.'],
       ['Reports To', 'The list shows every Login ID in the first column. Write seniors first: GM, sales managers, team leaders, salespeople.'],
       ['Discount Limit', 'The most this person may give on any car without approval. Empty or 0 keeps the limit in the app; take a limit away in the Staff screen.'],
       ['People in this file', 'Everyone with a login now, except the owner. Leave their password empty to keep it.'],
-      ['Password', 'Needed only for new people. Give each a different one, and delete the file after the upload.'],
+      ['Password', 'Needed only for new people. Someone who already uses a password of their own keeps it. Delete the file after the upload.'],
     ]);
     return 'staff';
+  }
+
+  /** Everyone in the app. Only the two columns to fill can be written in. */
+  private async logins(book: Book): Promise<string> {
+    const order = Object.keys(JOBS);
+    const people = await this.prisma.user.findMany({ where: { role: { not: 'OWNER' }, status: 'ACTIVE' }, include: { teamLeader: { select: { name: true } }, manager: { select: { name: true } } }, orderBy: { name: 'asc' } });
+    const ws = book.sheet('Login IDs and passwords', [['Staff Name', 30], ['Job', 24], ['Reports To', 28], ['Current Login ID', 24], ['New Login ID', 24, 'FF1D6B43'], ['New Password', 22, 'FF1D6B43']],
+      people.sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role)).map((p) => [p.name, JOBS[p.role], (p.teamLeader ?? p.manager)?.name ?? null, p.salesTeamId, null, null]));
+    people.forEach((_, i) => {
+      for (const c of [5, 6]) {
+        const cell = ws.getCell(i + 2, c);
+        cell.protection = { locked: false };
+        cell.numFmt = '@';
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF8E1' } };
+      }
+    });
+    rule(ws, 'New Login ID', loginRule('E'));
+    rule(ws, 'New Password', passwordRule('F'));
+    await ws.protect('', { formatColumns: true, sort: true, autoFilter: true });
+    book.notes([
+      ['Fill only', 'New Login ID and New Password, the two yellow columns. The other columns are fixed.'],
+      ['New Login ID', 'Letters, digits and _ only, without spaces, like RAVI_01. Different for each person. Empty: the current Login ID stays.'],
+      ['New Password', 'At least 8 characters, no spaces. Small and capital letters count. Give each person a different one. Empty: the password stays.'],
+      ['First sign-in', 'The person signs in with these and must then choose a password of their own, which nobody else knows.'],
+      ['Upload', 'Save the file and upload it in the app under Upload lists. A person whose password is filled is signed out of the app everywhere.'],
+      ['Share', "Send each person only their own Login ID and password, and the app's address. Then delete this file."],
+    ]);
+    return 'login-ids-and-passwords';
+  }
+
+  /** An empty sheet for people who are not in the app yet. */
+  private async newStaff(book: Book): Promise<string> {
+    const order = Object.keys(JOBS);
+    const seniors = await this.prisma.user.findMany({ where: { status: 'ACTIVE', role: { in: ['GM', 'EV_MANAGER', 'PV_MANAGER', 'TL'] } }, select: { salesTeamId: true, name: true, role: true }, orderBy: { name: 'asc' } });
+    book.list('Jobs', order.slice(1).map((r) => JOBS[r as UserRole]));
+    book.list('Sells', ['EV and PV', 'PV', 'EV']);
+    book.list('Seniors', seniors.sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role)).map((p) => `${p.salesTeamId} - ${p.name}`));
+    const ws = book.sheet('New staff', [['Name', 30], ['Job', 24], ['Reports To', 40], ['New Login ID', 24], ['First Password', 22], ['Sells', 14], ['Discount Limit', 14]], []);
+    for (const c of [4, 5]) ws.getColumn(c).numFmt = '@';
+    rule(ws, 'Job', pick('Jobs'));
+    rule(ws, 'Reports To', { ...pick('Seniors'), errorStyle: 'warning', error: 'This person is not in the list. Say Yes only if it is the Login ID of someone in a row above.' });
+    rule(ws, 'New Login ID', loginRule('D'));
+    rule(ws, 'First Password', passwordRule('E'));
+    rule(ws, 'Sells', pick('Sells'));
+    rule(ws, 'Discount Limit', money);
+    book.notes([
+      ['One row for each new person', 'People already in the app are not written here. For them use the file Login IDs and passwords.'],
+      ['Example', 'Name: Ravi Sharma. Job: Sales consultant. Reports To: choose the team leader. New Login ID: RAVI_01. First Password: Ravi@4821. Sells: EV and PV. Discount Limit: 5000.'],
+      ['Needed', 'Name, Job, New Login ID and First Password.'],
+      ['Reports To', 'For salespeople, team leaders and sales managers only. Other jobs leave it empty. If the senior is also new, write them in a row above and write their New Login ID here.'],
+      ['New Login ID', 'Letters, digits and _ only, without spaces. Different for each person.'],
+      ['First Password', 'At least 8 characters, no spaces. The person must choose their own at the first sign-in.'],
+      ['Sells', 'Empty counts as EV and PV.'],
+      ['Discount Limit', 'The most this person may give on any car without approval. Empty: the limit in the price list counts.'],
+    ]);
+    return 'new-staff';
   }
 
   private async details(book: Book): Promise<string> {
