@@ -19,7 +19,7 @@ export function Leads({ start = 'open' }: { start?: string }) {
   return (
     <Page title="Enquiries" action={<a className="btn main" href="#/leads/new">New enquiry</a>}>
       <input className="search" type="search" placeholder="Name, mobile or enquiry number" aria-label="Search enquiries" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
-      <Tabs value={view} onChange={(v) => { setView(v); setPage(1); }} tabs={[['open', 'Open'], ['today', 'Came today'], ['due', 'To follow up'], ['won', 'Booked'], ['lost', 'Lost'], ['all', 'All']]} />
+      <Tabs value={view} onChange={(v) => { setView(v); setPage(1); }} tabs={[['open', 'Open'], ['first', 'Call first'], ['due', 'To follow up'], ['new', 'New'], ['contacted', 'Spoken to'], ['driven', 'Test drive done'], ['quoted', 'Quoted'], ['booked', 'Booked'], ['delivered', 'Delivered'], ['exchange', 'Old car'], ['loan', 'Loan'], ['lost', 'Lost'], ['today', 'Came today'], ['all', 'All']]} />
       {!data ? <Loader error={error} onRetry={reload} /> : data.length === 0 ? <Empty>No enquiries here.</Empty> : (
         <div className="rows">
           {data.map((l) => (

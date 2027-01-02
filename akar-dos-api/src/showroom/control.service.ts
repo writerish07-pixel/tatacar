@@ -3,6 +3,7 @@ import { Prisma, type TestDriveStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import type { AuthenticatedUser } from '../common/types';
 import { bookingScope, leadScope, SALES_SIDE } from './access';
+import { NO_COLOUR } from './colours';
 import { BookingsService } from './bookings.service';
 import type { CustomerCheckDto, RangeDto } from './dto';
 import { endOfToday, LeadsService, startOfToday } from './leads.service';
@@ -205,6 +206,105 @@ export class ControlService implements OnModuleInit, OnModuleDestroy {
       tile('Feedback calls', '#/bookings/view/delivered', booking.count({ where: { status: 'DELIVERED', steps: { some: { code: 'FEEDBACK', status: 'READY' } } } }));
     }
     return Promise.all(tiles);
+  }
+
+  /**
+   * A salesperson's pipeline, from the first call through delivery.
+   * Each count opens the list it came from. A salesperson sees only their customers.
+   */
+  async pipeline(user: AuthenticatedUser) {
+    const mine = leadScope(user);
+    const open: Prisma.LeadWhereInput = { stage: { notIn: ['BOOKED', 'DELIVERED', 'LOST'] } };
+    const month = new Date(startOfToday());
+    month.setDate(1);
+    const { lead, testDrive, quotation, booking } = this.prisma;
+    const count = (where: Prisma.LeadWhereInput) => lead.count({ where: { AND: [mine, where] } });
+    const stage = (value: 'NEW' | 'CONTACTED' | 'TEST_DRIVEN' | 'QUOTED' | 'BOOKED' | 'DELIVERED' | 'LOST', label: string, to: string, next: string) =>
+      count({ stage: value }).then((n) => ({ key: value, label, count: n, to, next }));
+
+    const [stages, work, monthRows, firstCalls, due, drives, incomplete, papers] = await Promise.all([
+      Promise.all([
+        stage('NEW', 'New enquiry', '#/leads/view/new', 'Call the customer'),
+        stage('CONTACTED', 'Spoken to', '#/leads/view/contacted', 'Show the car and book a test drive'),
+        stage('TEST_DRIVEN', 'Test drive done', '#/leads/view/driven', 'Give the on-road quotation the same day'),
+        stage('QUOTED', 'Quotation given', '#/leads/view/quoted', 'Follow up until they book or say no'),
+        stage('BOOKED', 'Booked', '#/leads/view/booked', 'Papers, payment, then watch delivery'),
+        stage('DELIVERED', 'Delivered', '#/leads/view/delivered', 'Car handed over'),
+        stage('LOST', 'Lost', '#/leads/view/lost', 'Reason is written'),
+      ]),
+      Promise.all([
+        count({ AND: [open, { firstContactAt: null }] }).then((n) => ({ label: 'Call first', count: n, to: '#/leads/view/first', next: 'First call is still open' })),
+        count({ AND: [open, { nextFollowUpAt: { lte: endOfToday() } }] }).then((n) => ({ label: 'Follow up today', count: n, to: '#/leads/view/due', next: 'Next date is today or earlier' })),
+        testDrive.count({ where: { lead: mine, status: { in: ['REQUESTED', 'WAITLISTED', 'SCHEDULED', 'READY', 'OUT'] } } }).then((n) => ({ label: 'Test drives open', count: n, to: '#/drives', next: 'Slot, waiting car, or a drive still out' })),
+        quotation.count({ where: { lead: { AND: [mine, open] }, status: { in: ['APPROVED', 'PENDING_APPROVAL'] }, colour: NO_COLOUR } }).then((n) => ({ label: 'Colour not decided', count: n, to: '#/quotations/view/incomplete', next: 'Quotation is saved without a colour' })),
+        count({ AND: [open, { oldCar: { not: null } }] }).then((n) => ({ label: 'Old car noted', count: n, to: '#/leads/view/exchange', next: 'Keep the old car separate from the new-car offer' })),
+        count({ purchaseMode: 'LOAN', stage: { not: 'LOST' } }).then((n) => ({ label: 'Paying by loan', count: n, to: '#/leads/view/loan', next: 'Finance desk works the papers after booking' })),
+        booking.count({ where: { AND: [bookingScope(user), { status: 'ACTIVE', unitId: null }] } }).then((n) => ({ label: 'Waiting for a car', count: n, to: '#/bookings/view/waiting', next: 'Booked, and no car allotted yet' })),
+        booking.count({ where: { AND: [bookingScope(user), { status: 'ACTIVE', steps: { some: { code: { in: ['DOCUMENTS', 'BOOKING_PROOF'] }, status: 'READY' } } }] } }).then((n) => ({ label: 'Booking papers or payment', count: n, to: '#/bookings/view/sales', next: 'Customer documents or booking payment are due' })),
+      ]),
+      lead.findMany({
+        where: { AND: [mine, { createdAt: { gte: month } }] },
+        select: { firstContactAt: true, stage: true, testDrives: { where: { status: 'DONE' }, select: { id: true }, take: 1 }, quotations: { select: { id: true }, take: 1 }, bookings: { where: { status: { not: 'CANCELLED' } }, select: { status: true }, take: 1 } },
+      }),
+      lead.findMany({
+        where: { AND: [mine, open, { firstContactAt: null }] },
+        orderBy: { createdAt: 'asc' },
+        take: 8,
+        select: { id: true, name: true, mobile: true, model: true, stage: true, firstContactAt: true, nextFollowUpAt: true, assignedTo: { select: { name: true } } },
+      }),
+      lead.findMany({
+        where: { AND: [mine, open, { firstContactAt: { not: null } }, { nextFollowUpAt: { lte: endOfToday() } }] },
+        orderBy: { nextFollowUpAt: 'asc' },
+        take: 8,
+        select: { id: true, name: true, mobile: true, model: true, stage: true, firstContactAt: true, nextFollowUpAt: true, assignedTo: { select: { name: true } } },
+      }),
+      testDrive.findMany({
+        where: { lead: { AND: [mine, open] }, status: { in: ['REQUESTED', 'WAITLISTED', 'SCHEDULED', 'READY', 'OUT'] } },
+        orderBy: { createdAt: 'asc' },
+        take: 8,
+        select: { status: true, lead: { select: { id: true, name: true, mobile: true, model: true, stage: true, assignedTo: { select: { name: true } } } } },
+      }),
+      quotation.findMany({
+        where: { lead: { AND: [mine, open] }, status: { in: ['APPROVED', 'PENDING_APPROVAL'] }, colour: NO_COLOUR },
+        orderBy: { createdAt: 'desc' },
+        take: 8,
+        select: { id: true, model: true, variant: true, lead: { select: { id: true, name: true, mobile: true, stage: true, assignedTo: { select: { name: true } } } } },
+      }),
+      booking.findMany({
+        where: { AND: [bookingScope(user), { status: 'ACTIVE', steps: { some: { code: { in: ['DOCUMENTS', 'BOOKING_PROOF'] }, status: 'READY' } } }] },
+        take: 8,
+        select: { id: true, number: true, model: true, lead: { select: { id: true, name: true, mobile: true, stage: true, assignedTo: { select: { name: true } } } }, steps: { where: { code: { in: ['DOCUMENTS', 'BOOKING_PROOF'] }, status: 'READY' }, select: { code: true } } },
+      }),
+    ]);
+
+    const next: Array<{ id: string; name: string; mobile: string; model: string; stage: string; why: string; to: string; owner: string; late: boolean }> = [];
+    const add = (row: { id: string; name: string; mobile: string; model: string; stage: string; owner: string; why: string; to: string; late: boolean }) => {
+      if (!next.some((x) => x.id === row.id)) next.push(row);
+    };
+    for (const row of firstCalls) add({ id: row.id, name: row.name, mobile: row.mobile, model: row.model, stage: row.stage, owner: row.assignedTo.name, why: 'First call is still open', to: `#/leads/${row.id}`, late: true });
+    for (const row of due) {
+      const late = !!row.nextFollowUpAt && row.nextFollowUpAt < startOfToday();
+      add({ id: row.id, name: row.name, mobile: row.mobile, model: row.model, stage: row.stage, owner: row.assignedTo.name, why: late ? 'Follow-up was due before today' : 'Follow up today', to: `#/leads/${row.id}`, late });
+    }
+    for (const row of drives) add({ id: row.lead.id, name: row.lead.name, mobile: row.lead.mobile, model: row.lead.model, stage: row.lead.stage, owner: row.lead.assignedTo.name, why: row.status === 'OUT' ? 'Test drive is still out' : row.status === 'READY' ? 'Demo car is ready' : 'Test drive is not finished', to: '#/drives', late: false });
+    for (const row of incomplete) add({ id: row.lead.id, name: row.lead.name, mobile: row.lead.mobile, model: `${row.model} ${row.variant}`, stage: row.lead.stage, owner: row.lead.assignedTo.name, why: 'Colour is not decided', to: `#/quotations/${row.id}`, late: false });
+    for (const row of papers) add({ id: row.lead.id, name: row.lead.name, mobile: row.lead.mobile, model: row.model, stage: row.lead.stage, owner: row.lead.assignedTo.name, why: row.steps.some((s) => s.code === 'BOOKING_PROOF') ? `Booking ${row.number}: payment proof is due` : `Booking ${row.number}: customer papers are due`, to: `#/bookings/${row.id}`, late: false });
+
+    const booked = (rows: typeof monthRows) => rows.filter((r) => r.bookings.some((b) => b.status === 'ACTIVE' || b.status === 'DELIVERED')).length;
+    next.sort((a, b) => Number(b.late) - Number(a.late));
+    return {
+      stages,
+      work,
+      month: {
+        enquiries: monthRows.length,
+        contacted: monthRows.filter((r) => r.firstContactAt).length,
+        driven: monthRows.filter((r) => r.testDrives.length).length,
+        quoted: monthRows.filter((r) => r.quotations.length).length,
+        booked: booked(monthRows),
+        delivered: monthRows.filter((r) => r.stage === 'DELIVERED' || r.bookings.some((b) => b.status === 'DELIVERED')).length,
+      },
+      next: next.slice(0, 12),
+    };
   }
 
   // ───────────── Reports ─────────────

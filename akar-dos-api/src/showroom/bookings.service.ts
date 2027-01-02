@@ -56,6 +56,7 @@ export class BookingsService {
       });
     }
     if (query.view === 'waiting') and.push({ status: 'ACTIVE', unitId: null });
+    else if (query.view === 'sales') and.push({ status: 'ACTIVE', steps: { some: { code: { in: ['DOCUMENTS', 'BOOKING_PROOF'] }, status: 'READY' } } });
     else if (query.view === 'delivered') and.push({ status: 'DELIVERED' });
     else if (query.view === 'cancelled') and.push({ status: 'CANCELLED' });
     else if (query.view !== 'all' && !q) and.push({ status: 'ACTIVE' });
