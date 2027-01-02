@@ -2,10 +2,10 @@ import { useEffect, useState } from 'react';
 import readXlsxFile from 'read-excel-file/universal-single-thread';
 import { strFromU8, unzipSync } from 'fflate';
 import { get, patch, post, type Role } from '../api';
-import { ActionForm, Field, Loader, Page, Problem, Sheet, Tag, text, useAction, useLoad, useUser, roleName } from '../ui';
+import { ActionForm, Field, Loader, Page, Problem, Sheet, Tag, text, useAction, useLoad, useUser, roleName, when } from '../ui';
 
 const ROLES: Role[] = ['OWNER', 'GM', 'EV_MANAGER', 'PV_MANAGER', 'TL', 'SALES', 'RECEPTION', 'TD_COORDINATOR', 'CASHIER_MANAGER', 'ACCOUNTS_MANAGER', 'FINANCE_MANAGER', 'ACCESSORIES_MANAGER', 'PDI_MANAGER', 'INSURANCE_EXEC', 'RTO_EXEC', 'CRM_EXEC'];
-interface Person { id: string; salesTeamId: string; name: string; role: Role; vehicleType: string; teamLeaderId: string | null; managerId: string | null; discountCap: string | null; status: string }
+interface Person { id: string; salesTeamId: string; name: string; role: Role; vehicleType: string; teamLeaderId: string | null; managerId: string | null; discountCap: string | null; status: string; lastLoginAt: string | null }
 
 const SM: Role[] = ['EV_MANAGER', 'PV_MANAGER'];
 /** Job, then the seniors above it: GM, sales manager, team leader. Each list depends on the one before; posts nobody holds are left out. */
@@ -48,6 +48,40 @@ function branches(people: Person[]): Placed[][] {
   return sellers.filter((x) => !seniorOf(x)).map((x) => branch(x, 0));
 }
 
+/** Easy to read aloud and to type: no capitals, and no letters or digits that look alike. */
+function easyPassword(): string {
+  const n = crypto.getRandomValues(new Uint32Array(10));
+  const of = (set: string, i: number) => set[n[i] % set.length];
+  return [0, 2, 4].map((i) => of('bdfghjkmnprstvz', i) + of('aeu', i + 1)).join('') + [6, 7, 8, 9].map((i) => of('23456789', i)).join('');
+}
+function PasswordField({ person }: { person: Person | null }) {
+  const [value, setValue] = useState('');
+  return (
+    <>
+      <Field label={person ? 'New password' : 'First password'} hint={`At least 8 characters, no spaces. ${person ? 'Leave empty to keep the old one. ' : ''}At the first sign-in the person must choose their own.`}>
+        <input name="password" type="text" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} minLength={8} maxLength={72} required={!person} value={value} onChange={(e) => setValue(e.target.value)} />
+      </Field>
+      <button type="button" className="btn make" onClick={() => setValue(easyPassword())}>Make a password</button>
+    </>
+  );
+}
+interface Given { name: string; login: string; password: string }
+/** What to hand to the person. The password is shown only now: the app keeps no readable copy. */
+function GivenLogin({ given, onClose }: { given: Given; onClose: () => void }) {
+  const [copied, setCopied] = useState(false);
+  const message = [`AKAR DOS login for ${given.name}`, window.location.origin, `Login ID: ${given.login}`, ...(given.password ? [`Password: ${given.password}`, 'You will choose your own password at the first sign-in.'] : ['Password: not changed'])].join('\n');
+  return (
+    <Sheet title="Login is ready" onClose={onClose}>
+      <p>Give these to {given.name} only.{given.password ? ' The password cannot be shown again later.' : ''}</p>
+      <pre className="given">{message}</pre>
+      <div className="actions">
+        <button className="btn main" onClick={() => void navigator.clipboard.writeText(message).then(() => setCopied(true), () => window.prompt('Copy this', message))}>{copied ? 'Copied' : 'Copy'}</button>
+        {'share' in navigator ? <button className="btn" onClick={() => void navigator.share({ text: message }).catch(() => undefined)}>Share</button> : null}
+      </div>
+    </Sheet>
+  );
+}
+
 /** Staff can be more than one page. The password is set on the person, so every login must be listed. */
 function useStaff() {
   const live = useLoad<Person[]>('/users?page=1&pageSize=100&sortOrder=asc');
@@ -66,6 +100,8 @@ export function Staff() {
   const me = useUser();
   const { data, error, reload } = useStaff();
   const [edit, setEdit] = useState<Person | 'new' | null>(null);
+  const [given, setGiven] = useState<Given | null>(null);
+  const files = useAction();
   const [limits, setLimits] = useState<Record<string, string>>({});
   const save = useAction();
   if (!data) return <Page title="Staff"><Loader error={error} onRetry={reload} /></Page>;
@@ -77,7 +113,7 @@ export function Staff() {
   const changed = active.filter((x) => limits[x.id] !== undefined && (limits[x.id] || '0') !== (now(x) || '0'));
   const row = ({ person: x, depth, under }: Placed) => (
     <div className={`row person at${depth} ${under ? 'lead' : ''}`} key={x.id}>
-      <button className="who" onClick={() => setEdit(x)}><b>{x.name}</b><small>{roleName(x.role)}{under ? `, ${under} ${under === 1 ? 'person' : 'people'}` : ''}. {x.salesTeamId}</small></button>
+      <button className="who" onClick={() => setEdit(x)}><b>{x.name}</b><small>{roleName(x.role)}{under ? `, ${under} ${under === 1 ? 'person' : 'people'}` : ''}. {x.salesTeamId}{x.status === 'ACTIVE' && !x.lastLoginAt ? <em>. Not signed in yet</em> : null}</small></button>
       {x.status !== 'ACTIVE' ? <Tag value={x.status} /> : x.role === 'GM' ? <small className="right">No limit</small> : SELL_ORDER.includes(x.role) ? (
         <label className="cap"><small>Discount allowed ₹</small><input type="number" inputMode="numeric" min={0} max={10000000} placeholder="0" aria-label={`Discount allowed for ${x.name}`} value={limits[x.id] ?? now(x)} onChange={(e) => setLimits({ ...limits, [x.id]: e.target.value })} /></label>
       ) : null}
@@ -88,6 +124,12 @@ export function Staff() {
     <Page title="Staff" action={<button className="btn main" onClick={() => setEdit('new')}>Add person</button>}>
       <p className="muted">Press a name to change the person. Discount allowed is the most they may give on a car without approval. At 0, the limit in the price list counts; if the car has none, they always ask.</p>
       {active.some((x) => x.role === 'GM') && active.some((x) => SM.includes(x.role)) ? null : <p className="notice">Add {[!active.some((x) => x.role === 'GM') && 'the General Manager', !active.some((x) => SM.includes(x.role)) && 'the sales managers'].filter(Boolean).join(' and ')} with Add person. Then press each team leader's name and choose who is above them.</p>}
+      <section className="card">
+        <h2>Logins for many people</h2>
+        <p className="muted">Download a file, fill it in Excel, then upload it under <a href="#/import">Upload lists</a>. {active.filter((x) => !x.lastLoginAt).length} of {active.length} people have not signed in yet.</p>
+        <Problem text={files.error} />
+        <div className="rows">{FILES.filter(([file]) => file === 'logins' || file === 'newstaff').map(([file, label, note]) => <button className="row" key={file} disabled={files.busy} onClick={() => void files.run(() => download(file))}><span><b>{label}</b><small>{note}</small></span><span className="right">Download</span></button>)}</div>
+      </section>
       <h2 className="group">Sales team <span>{active.filter((x) => SELL_ORDER.includes(x.role)).length}</span></h2>
       {branches(active).map((b) => <div className="rows branch" key={b[0].person.id}>{b.map(row)}</div>)}
       {others.length ? <><h2 className="group">Owner and other departments <span>{others.length}</span></h2>{flat(others)}</> : null}
@@ -111,22 +153,24 @@ export function Staff() {
       {edit ? (
         <Sheet key={p?.id ?? 'new'} title={p ? p.name : 'Add person'} onClose={() => setEdit(null)}>
           <ActionForm label="Save" submit={async (f) => {
-            const body = { name: text(f, 'name'), role: text(f, 'role'), vehicleType: text(f, 'type'), reportsToId: text(f, 'reportsTo') || (p ? null : undefined), discountCap: Number(text(f, 'cap') || 0), ...(text(f, 'password') ? { password: text(f, 'password') } : {}) };
-            if (p) await patch(`/users/${p.id}`, { ...body, status: text(f, 'status') });
-            else await post('/users', { ...body, salesTeamId: text(f, 'login').toUpperCase() });
+            const body = { name: text(f, 'name'), role: text(f, 'role'), vehicleType: text(f, 'type'), reportsToId: text(f, 'reportsTo') || (p ? null : undefined), discountCap: Number(text(f, 'cap') || 0), salesTeamId: text(f, 'login').toUpperCase(), ...(text(f, 'password') ? { password: text(f, 'password') } : {}) };
+            const saved = p ? await patch<Person>(`/users/${p.id}`, { ...body, status: text(f, 'status') }) : await post<Person>('/users', body);
             setEdit(null);
+            if (saved.status === 'ACTIVE' && (body.password || saved.salesTeamId !== p?.salesTeamId)) setGiven({ name: saved.name, login: saved.salesTeamId, password: body.password ?? '' });
             reload();
           }}>
             <Field label="Name"><input name="name" required minLength={2} defaultValue={p?.name} /></Field>
-            {!p ? <Field label="Login ID" hint="Letters, digits and _ only, like RAVI_01"><input name="login" required pattern="[A-Za-z0-9_]{3,64}" /></Field> : null}
+            <Field label="Login ID" hint={`${p ? 'The person signs in with this, not with the name. You can change it. ' : ''}Letters, digits and _ only, like RAVI_01`}><input name="login" required pattern="[A-Za-z0-9_]{3,64}" defaultValue={p?.salesTeamId} autoComplete="off" autoCapitalize="characters" autoCorrect="off" spellCheck={false} /></Field>
+            <PasswordField person={p} />
             <JobFields people={data} person={p} roles={ROLES.filter((r) => r !== 'OWNER' || me.role === 'OWNER' || p?.role === 'OWNER')} />
             <Field label="Sells"><select name="type" defaultValue={p?.vehicleType ?? 'ALL'}><option value="ALL">EV and PV</option><option value="EV">EV</option><option value="PV">PV</option></select></Field>
             <Field label="Extra discount limit (₹)" hint="The most this person may give on any car without approval. At 0, the limit in the price list counts."><input name="cap" type="number" min={0} defaultValue={Number(p?.discountCap ?? 0)} /></Field>
-            <Field label={p ? 'New password' : 'First password'} hint={p ? 'Leave empty to keep the old one' : 'At least 8 characters'}><input name="password" type="text" autoComplete="off" minLength={8} maxLength={72} required={!p} /></Field>
             {p ? <Field label="Login"><select name="status" defaultValue={p.status}><option value="ACTIVE">Working</option><option value="INACTIVE">Switched off</option></select></Field> : null}
           </ActionForm>
+          {p ? <p className="muted">{p.lastLoginAt ? `Last signed in ${when(p.lastLoginAt)}.` : 'Has not signed in yet.'}</p> : null}
         </Sheet>
       ) : null}
+      {given ? <GivenLogin given={given} onClose={() => setGiven(null)} /> : null}
     </Page>
   );
 }
@@ -142,13 +186,17 @@ const KINDS: Kind[] = [
   { value: 'banks', label: 'Loan banks', help: 'Banks for loans through the showroom.', full: 'Banks not in this file are removed', match: (has, n) => n <= 2 && has('hpn', 'bank') },
   { value: 'details', label: 'Dealer details', help: 'Address, GST number, bank account and terms for the printed papers.', match: (has) => has('setting') && has('value') },
   { value: 'stock', label: 'Stock', help: "Your cars by chassis number. Your STOCK and DEMO tabs and Tata's DealerStock sheet work as they are. A car with a customer's name is blocked.", full: 'Cars not in this file are taken out of stock. Allotted and demo cars stay', match: (has) => has('chasisno', 'chassisno', 'chassis', 'vin', 'chassisnumber') && has('variant', 'productline') && !has('region', 'dealercode') },
+  { value: 'newstaff', label: 'New staff', help: 'People who are not in the app yet, with their first login. Seniors first.', match: (has) => has('newloginid') && has('firstpassword') },
+  { value: 'logins', label: 'Login IDs and passwords', help: 'New Login IDs and passwords for people already in the app. Nothing else about them changes.', match: (has) => has('currentloginid') && has('newpassword') },
   { value: 'staff', label: 'Staff', help: 'Logins, jobs and who reports to whom. Seniors first.', match: (has) => has('loginid', 'salesteamid') && has('role') },
   { value: 'leads', label: 'Enquiries', help: 'Customers to follow up. Without a salesperson they are shared out in turn.', match: (has) => has('mobile') && has('name', 'customername') && has('model') && has('fuel') },
 ];
 const FILES: Array<[string, string, string]> = [
   ['prices', 'Price list', 'Prices, colours, accessories, coatings and banks. The only file that can add a new variant'],
   ['stock', 'Stock', 'Model, fuel, variant, year and colour from dropdowns'],
-  ['staff', 'Staff', 'Job and senior from dropdowns'],
+  ['logins', 'Login IDs and passwords', 'Everyone already in the app. Fill the Login ID and password beside each name'],
+  ['newstaff', 'New staff', 'Empty sheet to add many people, with job and senior from dropdowns'],
+  ['staff', 'Staff', 'Everyone, to change jobs, seniors and limits'],
   ['details', 'Dealer details', 'Address, GST, bank account, terms'],
   ['leads', 'Enquiries', 'Customers to follow up, model and salesperson from dropdowns'],
 ];

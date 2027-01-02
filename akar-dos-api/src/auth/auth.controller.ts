@@ -5,6 +5,7 @@ import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
 import { RefreshDto } from './dto/refresh.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { BeforeOwnPassword } from '../common/decorators/before-own-password.decorator';
 import { Public } from '../common/decorators/public.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { AuthenticatedUser } from '../common/types';
@@ -29,6 +30,7 @@ export class AuthController {
     return this.auth.refresh(dto.refreshToken, this.meta(req));
   }
 
+  @BeforeOwnPassword()
   @Post('logout')
   @HttpCode(HttpStatus.OK)
   async logout(@CurrentUser() user: AuthenticatedUser, @Body() dto: Partial<RefreshDto>) {
@@ -36,12 +38,14 @@ export class AuthController {
     return { loggedOut: true };
   }
 
+  @BeforeOwnPassword()
   @Post('password')
   @HttpCode(HttpStatus.OK)
   password(@CurrentUser() user: AuthenticatedUser, @Body() dto: ChangePasswordDto, @Req() req: Request) {
     return this.auth.changePassword(user.id, dto.current, dto.next, this.meta(req));
   }
 
+  @BeforeOwnPassword()
   @Get('me')
   me(@CurrentUser() user: AuthenticatedUser) {
     return user;

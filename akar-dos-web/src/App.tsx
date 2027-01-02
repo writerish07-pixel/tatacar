@@ -5,7 +5,7 @@ import { ActionForm, Field, LiveContext, Page, useLoad, UserContext, useUser, wh
 import { Bookings, BookingPage } from './screens/Bookings';
 import { Checks, Money, Reports } from './screens/Control';
 import { Leads, LeadPage, NewLead } from './screens/Leads';
-import { Login } from './screens/Login';
+import { FirstPassword, Login } from './screens/Login';
 import { QuotationPage, Quotations, QuoteRows, type QuoteRow } from './screens/Quotations';
 import { QuoteBuilder } from './screens/QuoteForm';
 import { SchemeCard, SchemeLetterPage, Schemes } from './screens/Schemes';
@@ -45,7 +45,8 @@ function useHash(): string {
 export default function App() {
   const [user, setUser] = useState<AuthUser | null>(() => session()?.user ?? null);
   useEffect(() => whenSignedOut(() => setUser(null)), []);
-  return user ? <UserContext value={user}><Shell key={user.id} /></UserContext> : <Login onLogin={setUser} />;
+  if (!user) return <Login onLogin={setUser} />;
+  return <UserContext value={user}>{user.mustChangePassword ? <FirstPassword onDone={setUser} /> : <Shell key={user.id} />}</UserContext>;
 }
 
 function Shell() {

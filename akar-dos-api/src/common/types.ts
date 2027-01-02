@@ -7,6 +7,8 @@ export interface AuthenticatedUser {
   name: string;
   role: UserRole;
   branchId: string | null;
+  /** Still has the password someone else gave them. */
+  mustChangePassword?: boolean;
 }
 
 /** Express request augmented with the authenticated user and a request id. */

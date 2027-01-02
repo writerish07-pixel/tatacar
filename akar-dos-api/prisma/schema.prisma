@@ -138,6 +138,9 @@ model User {
   id             String      @id @default(uuid())
   salesTeamId    String      @unique @map("sales_team_id") // login id e.g. GM_01
   passwordHash   String      @map("password_hash")
+  /// Set while the password is one that someone else gave. Nothing else opens until the person chooses their own.
+  mustChangePassword Boolean @default(false) @map("must_change_password")
+  lastLoginAt    DateTime?   @map("last_login_at")
   name           String
   email          String?     @unique
   role           UserRole

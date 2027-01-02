@@ -26,6 +26,8 @@ const USER_SELECT = {
   discountCap: true,
   hierarchyLevel: true,
   status: true,
+  lastLoginAt: true,
+  mustChangePassword: true,
   createdAt: true,
   updatedAt: true,
 } satisfies Prisma.UserSelect;
@@ -69,10 +71,7 @@ export class UsersService {
   }
 
   async create(actor: AuthenticatedUser, dto: CreateUserDto): Promise<unknown> {
-    const existing = await this.prisma.user.findUnique({ where: { salesTeamId: dto.salesTeamId } });
-    if (existing) {
-      throw new ConflictException('A user with this salesTeamId already exists');
-    }
+    await this.freeLoginId(dto.salesTeamId);
 
     this.guardOwner(actor, dto.role);
     const place = await this.place(dto.role, dto.reportsToId);
@@ -82,6 +81,7 @@ export class UsersService {
         salesTeamId: dto.salesTeamId,
         name: dto.name,
         passwordHash,
+        mustChangePassword: true,
         role: dto.role,
         email: dto.email ?? null,
         vehicleType: dto.vehicleType ?? 'ALL',
@@ -137,14 +137,18 @@ export class UsersService {
       if (team > 0) throw new ConflictException(`${team} people report to ${before.name}. Put them under someone else first`);
     }
 
+    if (dto.salesTeamId && dto.salesTeamId !== before.salesTeamId) await this.freeLoginId(dto.salesTeamId);
     const passwordHash = dto.password ? await this.passwords.hash(dto.password) : undefined;
     const updated = await this.prisma.user.update({
       where: { id },
       data: {
+        salesTeamId: dto.salesTeamId,
         name: dto.name,
         role: dto.role,
         discountCap: dto.discountCap,
         passwordHash,
+        // Nobody else should go on knowing it.
+        ...(passwordHash && id !== actor.id ? { mustChangePassword: true } : {}),
         status: dto.status,
         vehicleType: dto.vehicleType,
         ...place,
@@ -173,6 +177,11 @@ export class UsersService {
     });
 
     return updated;
+  }
+
+  private async freeLoginId(salesTeamId: string): Promise<void> {
+    const taken = await this.prisma.user.findUnique({ where: { salesTeamId }, select: { name: true } });
+    if (taken) throw new ConflictException(`Login ID ${salesTeamId} already belongs to ${taken.name}. Choose another`);
   }
 
   /** Only an owner may create, change or become an owner. */

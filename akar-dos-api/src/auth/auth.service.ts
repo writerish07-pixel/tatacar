@@ -4,6 +4,7 @@ import { JwtService, type JwtSignOptions } from '@nestjs/jwt';
 import { createHash, randomUUID } from 'crypto';
 import type { User } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { loginIdOf } from '../common/logins';
 import { AuditService } from '../audit/audit.service';
 import { EventsService } from '../events/events.service';
 import { PasswordService } from './password.service';
@@ -17,6 +18,7 @@ export interface AuthResult {
     salesTeamId: string;
     name: string;
     role: string;
+    mustChangePassword: boolean;
   };
 }
 
@@ -42,12 +44,16 @@ export class AuthService {
   ) {}
 
   async login(salesTeamId: string, password: string, meta: RequestMeta): Promise<AuthResult> {
-    const loginId = salesTeamId.trim().toUpperCase();
-    const user = await this.prisma.user.findFirst({ where: { salesTeamId: { equals: loginId, mode: 'insensitive' } } });
+    // An exact match: a case-insensitive one would read _ and % as "any letter".
+    const user = await this.prisma.user.findUnique({ where: { salesTeamId: loginIdOf(salesTeamId) } });
     // Uniform failure to avoid account enumeration.
-    if (!user || user.status !== 'ACTIVE' || !(await this.passwords.compare(password, user.passwordHash))) {
-      throw new UnauthorizedException('Invalid credentials');
+    if (!user || !(await this.matches(password, user))) {
+      throw new UnauthorizedException('Login ID or password is not correct. Check capital and small letters. If you forgot it, ask the owner or GM for a new password');
     }
+    if (user.status !== 'ACTIVE') {
+      throw new UnauthorizedException('This login is switched off. Ask the owner or GM');
+    }
+    await this.prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
 
     const result = await this.issueSession(user, meta);
 
@@ -120,18 +126,27 @@ export class AuthService {
   }
 
   /** Changes the caller's own password and signs out every other device. */
-  async changePassword(userId: string, current: string, next: string, meta: RequestMeta): Promise<AuthResult> {
+  async changePassword(userId: string, current: string | undefined, next: string, meta: RequestMeta): Promise<AuthResult> {
     const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
-    if (!(await this.passwords.compare(current, user.passwordHash))) {
+    if (!user.mustChangePassword && !(await this.matches(current ?? '', user))) {
       throw new BadRequestException('Current password is not correct');
+    }
+    if (await this.passwords.compare(next, user.passwordHash)) {
+      throw new BadRequestException('Choose a password that is different from the old one');
     }
     const passwordHash = await this.passwords.hash(next);
     await this.prisma.$transaction([
-      this.prisma.user.update({ where: { id: userId }, data: { passwordHash } }),
+      this.prisma.user.update({ where: { id: userId }, data: { passwordHash, mustChangePassword: false } }),
       this.prisma.userSession.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } }),
     ]);
     await this.audit.record({ entityType: 'user', entityId: userId, event: 'auth.password_changed', actorId: userId });
-    return this.issueSession(user, meta);
+    return this.issueSession({ ...user, mustChangePassword: false }, meta);
+  }
+
+  /** As typed, or without the spaces that come along when a password is copied from a message. */
+  private async matches(password: string, user: User): Promise<boolean> {
+    const clean = password.trim();
+    return (await this.passwords.compare(password, user.passwordHash)) || (clean !== password && (await this.passwords.compare(clean, user.passwordHash)));
   }
 
   private async issueSession(user: User, meta: RequestMeta): Promise<AuthResult> {
@@ -170,7 +185,7 @@ export class AuthService {
     return {
       accessToken,
       refreshToken,
-      user: { id: user.id, salesTeamId: user.salesTeamId, name: user.name, role: user.role },
+      user: { id: user.id, salesTeamId: user.salesTeamId, name: user.name, role: user.role, mustChangePassword: user.mustChangePassword },
     };
   }
 

@@ -1,3 +1,4 @@
+import { JOBS, LOGIN_ID, LOGIN_ID_RULE, loginIdOf, passwordProblem } from '../common/logins';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { Prisma, UserRole, type UnitStatus, type VehicleType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -12,7 +13,7 @@ import { SETTING_NAMES, SettingsService } from './settings.service';
 import { running, SchemesService } from './schemes.service';
 import { WorkService } from './work.service';
 
-export const IMPORT_KINDS = ['prices', 'colours', 'accessories', 'coatings', 'banks', 'details', 'stock', 'staff', 'leads'] as const;
+export const IMPORT_KINDS = ['prices', 'colours', 'accessories', 'coatings', 'banks', 'details', 'stock', 'staff', 'newstaff', 'logins', 'leads'] as const;
 export type ImportKind = (typeof IMPORT_KINDS)[number];
 type Cell = string | number | boolean | null | undefined;
 type Row = Record<string, Cell>;
@@ -78,6 +79,14 @@ class RowReader {
       if (v !== null && v !== undefined && String(v).trim() !== '') return String(v).trim().replace(/\s+/g, ' ');
     }
     return '';
+  }
+  /** A password exactly as written, without spaces around it. */
+  password(...names: string[]): string {
+    const given = names.map((n) => this.byKey.get(n)).find((v) => v !== null && v !== undefined && String(v).trim() !== '');
+    const password = String(given ?? '').trim();
+    const problem = password && passwordProblem(password);
+    if (problem) throw new RowError(problem);
+    return password;
   }
   has(...names: string[]): boolean {
     return names.some((n) => this.byKey.has(n));
@@ -262,7 +271,7 @@ export class CatalogService {
     const result: ImportResult = { added: 0, updated: 0, errors: [], notes: [] };
     const run: (this: CatalogService, a: AuthenticatedUser, r: RowReader, l: Upload) => Promise<'added' | 'updated' | null> = {
       prices: this.priceRow, colours: this.colourRow, accessories: this.accessoryRow, coatings: this.coatingRow, banks: this.bankRow, details: this.detailRow,
-      stock: this.stockRow, staff: this.staffRow, leads: this.leadRow,
+      stock: this.stockRow, staff: this.staffRow, newstaff: this.newStaffRow, logins: this.loginRow, leads: this.leadRow,
     }[kind];
     const list = new Upload(full);
     if (kind === 'prices') for (const raw of rows) list.models.add(firstWord(new RowReader(raw).text(...MODEL)));
@@ -562,17 +571,54 @@ export class CatalogService {
     return existing ? 'updated' : 'added';
   }
 
-  private async staffRow(actor: AuthenticatedUser, r: RowReader): Promise<'added' | 'updated'> {
-    const salesTeamId = r.need('Login ID', 'loginid', 'userid', 'salesteamid', 'id').toUpperCase();
-    if (!/^[A-Z0-9_]{3,64}$/.test(salesTeamId)) throw new RowError('Login ID can have only letters, digits and _');
-    const role = r.need('Role', 'role').toUpperCase().replace(/[\s-]/g, '_') as UserRole;
-    if (!(role in UserRole)) throw new RowError(`Role must be one of: ${Object.keys(UserRole).join(', ')}`);
+  /** The sheet for new people only: a Login ID in use belongs to somebody else. */
+  private async newStaffRow(actor: AuthenticatedUser, r: RowReader, list: Upload): Promise<'added' | 'updated'> {
+    await this.freeLoginId(loginIdOf(r.need('New Login ID', 'newloginid')));
+    return this.staffRow(actor, r, list);
+  }
+
+  private async freeLoginId(salesTeamId: string): Promise<void> {
+    if (!LOGIN_ID.test(salesTeamId)) throw new RowError(LOGIN_ID_RULE);
+    const taken = await this.prisma.user.findUnique({ where: { salesTeamId }, select: { name: true } });
+    if (taken) throw new RowError(`Login ID ${salesTeamId} already belongs to ${taken.name}. Choose another`);
+  }
+
+  /** Login IDs and passwords for people already in the app. Nothing else of theirs is changed. */
+  private async loginRow(actor: AuthenticatedUser, r: RowReader): Promise<'updated' | null> {
+    const wanted = loginIdOf(r.text('newloginid'));
+    const password = r.password('newpassword');
+    if (!wanted && !password) return null;
+    const now = loginIdOf(r.need('Current Login ID', 'currentloginid'));
+    const person = await this.prisma.user.findUnique({ where: { salesTeamId: now } });
+    if (!person) throw new RowError(`Nobody has the Login ID ${now} now. Download the file again`);
+    if (person.role === 'OWNER' && actor.role !== 'OWNER') throw new RowError('Only the owner can change an owner');
+    if (password && person.id === actor.id) throw new RowError('Change your own password by pressing your name in the app');
+    if (wanted && wanted !== now) await this.freeLoginId(wanted);
+    await this.prisma.user.update({ where: { id: person.id }, data: { ...(wanted ? { salesTeamId: wanted } : {}), ...(password ? await this.givenPassword(password) : {}) } });
+    if (password) await this.signOut(person.id);
+    return 'updated';
+  }
+
+  private async givenPassword(password: string) {
+    return { passwordHash: await this.passwords.hash(password), mustChangePassword: true };
+  }
+  private async signOut(userId: string): Promise<void> {
+    await this.prisma.userSession.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } });
+  }
+
+  private async staffRow(actor: AuthenticatedUser, r: RowReader, list: Upload): Promise<'added' | 'updated'> {
+    const salesTeamId = loginIdOf(r.need('Login ID', 'loginid', 'newloginid', 'userid', 'salesteamid', 'id'));
+    if (!LOGIN_ID.test(salesTeamId)) throw new RowError(LOGIN_ID_RULE);
+    const job = r.need('Job', 'role', 'job');
+    const role = (Object.keys(JOBS) as UserRole[]).find((k) => [k, JOBS[k]].some((n) => n.toLowerCase().replace(/[^a-z]/g, '') === job.toLowerCase().replace(/[^a-z]/g, '')));
+    if (!role) throw new RowError(`Job must be one of: ${Object.values(JOBS).join(', ')}`);
     if (role === 'OWNER' && actor.role !== 'OWNER') throw new RowError('Only the owner can add an owner');
-    const seniorId = r.text('reportsto', 'teamleader', 'teamleaderid', 'tl').toUpperCase();
+    // The list for new people shows the name after the Login ID.
+    const seniorId = loginIdOf(r.text('reportsto', 'teamleader', 'teamleaderid', 'tl').split(' - ')[0]);
     const place = seniorId ? placeUnder(role, await this.prisma.user.findUnique({ where: { salesTeamId: seniorId } })) : {};
     if (!place) throw new RowError(`${seniorId} is not a senior for this job. Put GM first, then sales managers, team leaders and salespeople`);
     const existing = await this.prisma.user.findUnique({ where: { salesTeamId } });
-    const type = r.text('vehicletype').toUpperCase();
+    const type = r.text('vehicletype', 'sells').toUpperCase();
     const cap = r.text('discountlimit', 'discountcap');
     const data = {
       name: r.need('Name', 'name'),
@@ -589,15 +635,18 @@ export class CatalogService {
         if (team > 0) throw new RowError(`${team} people report to ${existing.name}. Put them under someone else first`);
       }
       const clear = existing.role !== role && !seniorId ? { teamLeaderId: null, managerId: null } : {};
-      const password = r.text('password');
-      if (password && password.length < 8) throw new RowError('Password must have at least 8 characters');
-      await this.prisma.user.update({ where: { id: existing.id }, data: { ...data, ...clear, ...(password ? { passwordHash: await this.passwords.hash(password) } : {}) } });
-      if (password) await this.prisma.userSession.updateMany({ where: { userId: existing.id, revokedAt: null }, data: { revokedAt: new Date() } });
+      // An old file still has the first passwords; they must not undo the ones people chose themselves.
+      const own = existing.lastLoginAt !== null && !existing.mustChangePassword;
+      const password = r.password('password');
+      if (password && own) list.note('already use a password of their own, which was kept. To give a new one, use Staff or the file Login IDs and passwords', existing.name);
+      const give = password !== '' && !own;
+      await this.prisma.user.update({ where: { id: existing.id }, data: { ...data, ...clear, ...(give ? await this.givenPassword(password) : {}) } });
+      if (give) await this.signOut(existing.id);
       return 'updated';
     }
-    const password = r.need('Password', 'password');
-    if (password.length < 8) throw new RowError('Password must have at least 8 characters');
-    await this.prisma.user.create({ data: { salesTeamId, passwordHash: await this.passwords.hash(password), branchId: actor.branchId, ...data } });
+    const password = r.password('password', 'firstpassword');
+    if (!password) throw new RowError('Password is missing');
+    await this.prisma.user.create({ data: { salesTeamId, ...(await this.givenPassword(password)), branchId: actor.branchId, ...data } });
     return 'added';
   }
 
