@@ -8,8 +8,10 @@ const TRIMS = 'smart|pure|creative|adventure|accomplished|fearless|empowered|x[e
 const first = (s: string) => s.toLowerCase().split(/[\s\d]/)[0];
 
 interface Traits { base: string; plus: boolean; option: string; auto: boolean; a: boolean; l: boolean; dk: boolean; x: boolean; camo: boolean; battery: number; old: boolean }
+/** A fact the price list left out, filled in only while the scheme screen asks. */
+export interface Assume { old?: boolean; battery?: number; auto?: boolean; size?: 'LR' | 'MR' }
 /** What a variant name of the price list says: "Nexon Pure + PS AMT 1.2" is Pure+, PS, automatic. */
-export function traits(car: Car, all: Car[]): Traits {
+export function traits(car: Car, all: Car[], assume: Assume = {}): Traits {
   const v = car.variant.replace(/\s*\+\s*/g, '+ ').replace(/\s+/g, ' ');
   const trim = new RegExp(`(?:^|[^a-z])(${TRIMS})(\\+)?(?![a-z])\\s*(.*)$`, 'i').exec(v);
   const rest = trim?.[3] ?? '';
@@ -45,14 +47,15 @@ export function traits(car: Car, all: Car[]): Traits {
     // Smart of the old car had no long-range version, so the price list often leaves MR out.
     return word === 'smart' && !family.some((c) => punchNewMark(c.variant)) && family.some((c) => punchOldMark(c.variant));
   };
-  const old = car.fuel === 'Electric' && model === 'punch' ? punchEvOld()
+  const old = assume.old ?? (car.fuel === 'Electric' && model === 'punch' ? punchEvOld()
     : model === 'punch' && car.fuel !== 'Electric' && word === 'smart' ? false
     : model === 'punch' && car.fuel !== 'Electric' && word === 'creative' ? true
-    : xTrim || (!newer(v) && family.some((c) => newer(c.variant)));
+    : xTrim || (!newer(v) && family.some((c) => newer(c.variant))));
+  if (assume.battery !== undefined) battery = assume.battery;
   return {
     base: xTrim ? word.slice(0, 2) : word, plus: Boolean(trim?.[2]),
     option: /^PS/.test(rest) ? 'ps' : /^S(?![a-z])/.test(rest) && !/^ST/.test(rest) ? 's' : '',
-    auto: /AMT|DCA|AT(?![A-Z])/.test(v) || /^x[emtz]a$/.test(word), a: /^A(?![A-Za-z])/.test(rest), l: /(?:^|\s)L(?:\(O\))?(?![A-Za-z])/.test(rest), dk: /DK/.test(v), x: /(?:^|\s)X(?![A-Za-z])/.test(rest), camo: /camo/i.test(v),
+    auto: assume.auto ?? (/AMT|DCA|AT(?![A-Z])/.test(v) || /^x[emtz]a$/.test(word)), a: /^A(?![A-Za-z])/.test(rest), l: /(?:^|\s)L(?:\(O\))?(?![A-Za-z])/.test(rest), dk: /DK/.test(v), x: /(?:^|\s)X(?![A-Za-z])/.test(rest), camo: /camo/i.test(v),
     battery, old,
   };
 }
@@ -127,39 +130,97 @@ export function wanted(model: string, cars: string, electric: boolean): Wanted {
 }
 
 const LONG_RANGE: Record<string, number> = { tiago: 24, punch: 35, nexon: 40 };
-function fits(c: Clause, t: Traits, car: Car): boolean {
+function fits(c: Clause, t: Traits, car: Car, assume: Assume = {}): boolean {
   if (c.base !== undefined && c.base !== t.base) return false;
   if (c.plus !== undefined && c.plus !== t.plus) return false;
   if (c.option !== undefined && c.option !== t.option) return false;
   for (const k of ['auto', 'a', 'l', 'dk', 'x', 'camo'] as const) if (c[k] !== undefined && c[k] !== t[k]) return false;
   if (c.battery !== undefined && c.battery !== t.battery) return false;
   if (c.size) {
-    const says = /\b(LR|MR)\b/.exec(car.variant)?.[1] ?? (t.battery ? (t.battery >= (LONG_RANGE[first(car.model)] ?? 0) ? 'LR' : 'MR') : '');
+    const says = assume.size ?? /\b(LR|MR)\b/.exec(car.variant)?.[1] ?? (t.battery ? (t.battery >= (LONG_RANGE[first(car.model)] ?? 0) ? 'LR' : 'MR') : '');
     if (says !== c.size) return false;
   }
   return true;
 }
 
 /** How closely a line describes a car; -1 when it does not. Pure+ A is closer than Pure+ Family. */
-export function closeness(w: Wanted, car: Car, all: Car[]): number {
+export function closeness(w: Wanted, car: Car, all: Car[], assume: Assume = {}): number {
   if (first(car.model) !== w.model || (car.fuel === 'Electric') !== w.electric || (w.fuel.length > 0 && !w.fuel.includes(car.fuel))) return -1;
-  const t = traits(car, all);
+  const t = traits(car, all, assume);
   if (w.old !== undefined && w.old !== t.old) return -1;
-  if (w.not.some((c) => fits(c, t, car))) return -1;
+  if (w.not.some((c) => fits(c, t, car, assume))) return -1;
   if (w.any.length === 0) return w.rest ? 0 : 1;
-  const hits = w.any.filter((c) => fits(c, t, car));
+  const hits = w.any.filter((c) => fits(c, t, car, assume));
   return hits.length ? 1 + Math.max(...hits.map((c) => (['base', 'a', 'l', 'dk', 'x', 'camo', 'size', 'battery', 'auto'] as const).filter((k) => c[k] !== undefined && c[k] !== false).length)) : -1;
+}
+
+function best(rows: LetterRow[], car: Car, all: Car[], electric: boolean, assume: Assume = {}): { row: LetterRow | null; tied: LetterRow[] } {
+  const scored = rows.map((row) => ({ row, score: row.addsUp ? closeness(wanted(row.model, row.cars, electric), car, all, assume) : -1 })).filter((s) => s.score >= 0);
+  const top = Math.max(...scored.map((s) => s.score));
+  const tied = scored.filter((s) => s.score === top).sort((a, b) => a.row.max - b.row.max).map((s) => s.row);
+  return { row: tied[0] ?? null, tied };
 }
 
 /** For each car the line of the letter that fits best. Two equal lines: the smaller offer, and the car is named so that a person can check. */
 export function assign(rows: LetterRow[], cars: Car[], electric: boolean): Array<{ row: LetterRow | null; doubt: boolean }> {
-  const read = rows.map((row) => ({ row, w: wanted(row.model, row.cars, electric) }));
   return cars.map((car) => {
-    const scored = read.map(({ row, w }) => ({ row, score: row.addsUp ? closeness(w, car, cars) : -1 })).filter((s) => s.score >= 0);
-    const best = Math.max(...scored.map((s) => s.score));
-    const same = scored.filter((s) => s.score === best).sort((a, b) => a.row.max - b.row.max);
-    return { row: same[0]?.row ?? null, doubt: same.length > 1 && same[0].row.max !== same.at(-1)!.row.max };
+    const hit = best(rows, car, cars, electric);
+    return { row: hit.row, doubt: hit.tied.length > 1 && hit.tied[0].max !== hit.tied.at(-1)!.max };
   });
+}
+
+const gearbox = (variant: string) => /\b(MT|AMT|AT|DCA|manual|automatic)\b/i.test(variant);
+const range = (variant: string) => /\b(LR|MR)\b/i.test(variant);
+
+/** Facts the price list left out, and the values that would change the offer. */
+function gaps(car: Car, all: Car[], electric: boolean): Array<{ reason: string; tries: Assume[] }> {
+  const t = traits(car, all);
+  const model = first(car.model);
+  const found: Array<{ reason: string; tries: Assume[] }> = [];
+  if (electric && car.fuel === 'Electric' && model === 'punch') {
+    const marked = t.battery === 25 || t.battery === 35 || t.battery === 30 || t.battery === 40 || /\b(25|35|30|40|MR|LR|outgoing)\b/i.test(car.variant) || (car.modelYear !== undefined && car.modelYear <= 2025);
+    if (!marked) found.push({ reason: 'The price list does not say if this Punch EV is the outgoing car or the 2026 car.', tries: [{ old: true }, { old: false }] });
+    const smart = t.base === 'smart';
+    const knownNew = t.battery === 30 || t.battery === 40 || /\b(30|40)\b/.test(car.variant);
+    if (!smart && !knownNew && !range(car.variant) && t.battery !== 25 && t.battery !== 35) {
+      found.push({ reason: 'The price list does not say if this Punch EV is medium range or long range.', tries: [{ size: 'MR', battery: 25 }, { size: 'LR', battery: 35 }] });
+    }
+  }
+  if (electric && car.fuel === 'Electric' && model === 'tiago' && t.base === 'xt' && !range(car.variant) && !t.battery) {
+    found.push({ reason: 'Tiago EV XT is sold as medium range and as long range. The price list does not say which.', tries: [{ size: 'MR', battery: 19 }, { size: 'LR', battery: 24 }] });
+  }
+  if (electric && car.fuel === 'Electric' && model === 'sierra' && !t.battery && (t.base === 'adventure' || (t.base === 'empowered' && !t.a))) {
+    found.push({ reason: 'The price list does not say if this Sierra EV is 63 kWh or 75 kWh.', tries: [{ battery: 63 }, { battery: 75 }] });
+  }
+  if (!electric && !gearbox(car.variant) && !/^x[emtz]a$/i.test(t.base)) {
+    found.push({ reason: 'The price list does not say if this car is manual or automatic.', tries: [{ auto: false }, { auto: true }] });
+  }
+  return found;
+}
+
+export interface Ask { reason: string; choices: string[] }
+
+const combinations = (gaps: Array<{ tries: Assume[] }>) => gaps.reduce<Assume[]>((list, gap) => list.flatMap((have) => gap.tries.map((one) => ({ ...have, ...one }))), [{}]);
+const tiedLines = (hit: { tied: LetterRow[] }) => hit.tied.length > 1 && hit.tied[0].max !== hit.tied.at(-1)!.max;
+
+/** When the letter can give this car more than one offer, the scheme screen asks which one. */
+export function clarify(rows: LetterRow[], car: Car, all: Car[], electric: boolean): Ask | null {
+  const open = gaps(car, all, electric);
+  const read = (assume: Assume) => {
+    const hit = best(rows, car, all, electric, assume);
+    const tied = tiedLines(hit);
+    return { hit, tied, key: tied ? hit.tied.map((row) => row.key).sort().join('|') : (hit.row?.key ?? '') };
+  };
+  const outcomes = combinations(open).map(read);
+  const keys = [...new Set(outcomes.map((one) => one.key))];
+  const tied = outcomes.some((one) => one.tied);
+  if (keys.length < 2 && !tied) return null;
+  // A fact matters when, with the other missing facts filled in, changing it changes the offer.
+  const reasons = open.filter((gap, i) => combinations(open.filter((_, j) => j !== i)).some((base) => new Set(gap.tries.map((one) => read({ ...base, ...one }).key)).size > 1)).map((gap) => gap.reason);
+  if (tied) reasons.push('This car fits two lines of the letter.');
+  const choices = [...new Set(outcomes.flatMap((one) => (one.tied ? one.hit.tied : one.hit.row ? [one.hit.row] : []).map((row) => row.key)))];
+  if (outcomes.some((one) => !one.tied && !one.hit.row)) choices.push('');
+  return { reason: reasons.join(' ') || 'This car fits two lines of the letter.', choices };
 }
 
 /** The price lines a car gets from its line of the letter and from the corporate, SSS and bank tables. */
@@ -176,9 +237,10 @@ export function schemeLines(letter: Letter, row: LetterRow | null, car: Car, all
     if (LOYALTIES.includes(a.code)) Object.assign(line, { group: 'LOYALTY', ...(row!.onlyOne ? { not: oldCar.filter(has) } : {}) });
     return line;
   });
+  const stated = row ? wanted(row.model, row.cars, electric).old : undefined;
   for (const o of letter.offers) {
     const w = wanted(o.model, /^all$/i.test(o.fuel) ? o.model : `${o.model} ${o.fuel}`, electric);
-    if (closeness(w, car, all) < 0 || lines.some((l) => l.code === o.code)) continue;
+    if (closeness(w, car, all, stated === undefined ? {} : { old: stated }) < 0 || lines.some((l) => l.code === o.code)) continue;
     lines.push({ code: o.code, label: o.label, kind: 'DISCOUNT', amount: o.amount, optional: true, ends: letter.to, ...(o.code === CODE.YONO ? {} : { group: 'CORPORATE' as const }) });
   }
   return lines;

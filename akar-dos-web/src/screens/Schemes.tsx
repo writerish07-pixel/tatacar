@@ -6,7 +6,8 @@ import { day, Empty, Field, go, inr, isoDay, Loader, Page, Problem, useAction, u
 interface LetterRow { id: string; kind: string; status: string; startsOn: string; endsOn: string; fileName: string; uploadedByName: string; uploadedAt: string; appliedByName: string | null; appliedAt: string | null }
 interface Amount { code: string; label: string; amount: number; until?: string }
 interface Row { key: string; model: string; cars: string; amounts: Amount[]; max: number; addsUp: boolean; onlyOne: boolean; unknown: string }
-interface Car { id: string; model: string; fuel: string; variant: string; row: string; doubt: boolean; picked: boolean }
+interface Ask { reason: string; choices: string[] }
+interface Car { id: string; model: string; fuel: string; variant: string; modelYear: number; row: string; doubt: boolean; picked: boolean; ask: Ask | null }
 interface View {
   id: string; kind: string; status: string; from: string; to: string; region: string; year: number; fileName: string; uploadedAt: string; uploadedByName: string; appliedAt: string | null; appliedByName: string | null;
   rows: Row[]; cars: Car[]; offers: Array<{ label: string; lines: Array<{ model: string; amount: number }> }>; others: Array<{ code: string; label: string; cars: number }>; notes: string[]; otherYears: number;
@@ -97,19 +98,32 @@ export function SchemeLetterPage({ id }: { id: string }) {
   const on = (key: string) => data.cars.filter((c) => lineOf(c) === key);
   const model = (r: Row) => (r.cars.toLowerCase().includes(r.model.split(' ')[0].toLowerCase()) ? r.cars : `${r.model}: ${r.cars}`);
   const near = (c: Car) => data.rows.filter((r) => r.addsUp && r.model.toLowerCase().startsWith(c.model.toLowerCase().split(' ')[0]));
-  const changes = data.cars.filter((c) => moved[c.id] !== undefined && moved[c.id] !== c.row);
-  const doubts = data.cars.filter((c) => c.doubt);
+  const changes = data.cars.filter((c) => moved[c.id] !== undefined && (moved[c.id] !== c.row || (Boolean(c.ask) && !c.picked)));
   const wrong = data.rows.filter((r) => !r.addsUp);
   const strange = data.rows.filter((r) => r.unknown && r.addsUp);
-  const without = on('');
+  const waiting = data.cars.filter((c) => c.ask && moved[c.id] === undefined && !c.picked);
+  const without = data.cars.filter((c) => !c.ask && lineOf(c) === '');
   const early = data.from > isoDay();
   const used = data.status === 'ACTIVE';
+  const name = (c: Car) => `${c.model} ${c.variant}, ${c.fuel}, ${c.modelYear}`;
   const line = (c: Car) => (
-    <label className="move" key={c.id}><span>{c.variant}{data.cars.some((x) => x !== c && x.variant === c.variant) ? `, ${c.fuel}` : ''}{c.picked && moved[c.id] === undefined ? <small>Chosen by you</small> : null}</span>
+    <label className="move" key={c.id}><span>{c.variant}{data.cars.some((x) => x !== c && x.variant === c.variant) ? `, ${c.fuel}, ${c.modelYear}` : ''}{c.picked && moved[c.id] === undefined ? <small>Chosen by you</small> : null}</span>
       <select aria-label={`Line of the letter for ${c.variant}`} value={lineOf(c)} onChange={(e) => setMoved({ ...moved, [c.id]: e.target.value })}>
         <option value="">No offer</option>{near(c).map((r) => <option key={r.key} value={r.key}>{r.cars} ({inr(r.max)})</option>)}
       </select></label>
   );
+  const question = (c: Car) => {
+    const chosen = moved[c.id] ?? (c.picked ? c.row : null);
+    const rows = data.rows.filter((r) => c.ask!.choices.includes(r.key));
+    return (
+      <label className="move ask" key={c.id}><span><b>{name(c)}</b><small>{c.ask!.reason}</small></span>
+        <select aria-label={`Offer for ${name(c)}`} value={chosen ?? '__'} onChange={(e) => setMoved({ ...moved, [c.id]: e.target.value })}>
+          {chosen === null ? <option value="__">Choose</option> : null}
+          {c.ask!.choices.includes('') ? <option value="">No offer in this letter</option> : null}
+          {rows.map((r) => <option key={r.key} value={r.key}>{r.cars} ({inr(r.max)})</option>)}
+        </select></label>
+    );
+  };
   const use = () => void act.run(async () => {
     await post(`/scheme-letters/${id}/apply`, { picks: changes.map((c) => ({ id: c.id, row: moved[c.id] })), keep });
     setMoved({});
@@ -129,12 +143,12 @@ export function SchemeLetterPage({ id }: { id: string }) {
       <p>{day(data.from)} to {day(data.to)}, cars made in {data.year}{data.kind === 'EV' ? ` and ${data.year - 1}` : ''}{data.region ? `, region ${data.region}` : ''}. {used ? <b>In use since {when(data.appliedAt)}, by {data.appliedByName}.</b> : data.status === 'OLD' ? 'An earlier letter. It is no longer used.' : <b>Not used yet. Check it, then press Use this letter.</b>}</p>
       <section className="card">
         <h2>What the app has read</h2>
-        <p>{data.rows.length - wrong.length} of {data.rows.length} lines add up to the Max offer printed in the letter. {data.cars.length - without.length} of your {data.cars.length} cars get an offer.</p>
+        <p>{data.rows.length - wrong.length} of {data.rows.length} lines add up to the Max offer printed in the letter. {data.cars.filter((c) => lineOf(c) !== '').length} of your {data.cars.length} cars get an offer.</p>
         {wrong.length ? <p className="notice">{wrong.map(model).join('; ')}: the amounts do not add up to the Max offer. These lines are not used. Compare them with the letter.</p> : null}
         {data.notes.map((n) => <p className="notice" key={n}>{n}</p>)}
         {strange.map((r) => <p className="notice" key={r.key}>{model(r)}: the app does not know the word &quot;{r.unknown}&quot;. Check the cars of this line below.</p>)}
         {data.otherYears ? <p className="muted">{data.otherYears} cars of other years are not changed.</p> : null}
-        {doubts.length ? <details className="more-fields"><summary>Please check: {doubts.length} cars fit two lines of the letter</summary><p className="muted">The smaller offer was chosen.</p>{doubts.map(line)}</details> : null}
+        {data.cars.some((c) => c.ask && (!c.picked || moved[c.id] !== undefined)) ? <div className="asks"><h3>{used ? 'Please answer for these cars' : 'Please answer before this letter is used'}</h3><p className="muted">The price list does not say enough for the app to choose the offer. Your answer is kept for the next letter.</p>{data.cars.filter((c) => c.ask && (!c.picked || moved[c.id] !== undefined)).map(question)}</div> : null}
         {without.length ? <details className="more-fields"><summary>Cars without an offer: {without.length}</summary><p className="muted">The letter does not name them. Offers for companies and SSS can still count.</p>{without.map(line)}</details> : null}
       </section>
       <h2 className="group">Offers by car <span>{data.rows.length}</span></h2>
@@ -159,12 +173,13 @@ export function SchemeLetterPage({ id }: { id: string }) {
           <div className="checks">{data.others.map((o) => <label className="check" key={o.code}><input type="checkbox" checked={keep.includes(o.code)} onChange={(e) => setKeep(e.target.checked ? [...keep, o.code] : keep.filter((x) => x !== o.code))} /><span>Keep {o.label}</span><small>{o.cars} cars</small></label>)}</div>
         </section>
       ) : null}
-      {!used || changes.length || act.error ? (
+      {!used || changes.length || waiting.length || act.error ? (
         <div className="savebar">
           <Problem text={act.error} />
+          {waiting.length ? <span>Answer {waiting.length === 1 ? 'the question' : `${waiting.length} questions`} above.</span> : null}
           {early ? <span>Starts on {day(data.from)}. It is saved; use it on that day.</span> : null}
           {used && changes.length ? <button className="btn" disabled={act.busy} onClick={() => setMoved({})}>Undo</button> : null}
-          <button className="btn main" disabled={act.busy || early || (used && !changes.length)} onClick={use}>{act.busy ? 'Saving…' : used ? `Save ${changes.length} ${changes.length === 1 ? 'change' : 'changes'}` : 'Use this letter'}</button>
+          <button className="btn main" disabled={act.busy || early || waiting.length > 0 || (used && !changes.length)} onClick={use}>{act.busy ? 'Saving…' : used ? `Save ${changes.length} ${changes.length === 1 ? 'change' : 'changes'}` : 'Use this letter'}</button>
         </div>
       ) : null}
     </Page>

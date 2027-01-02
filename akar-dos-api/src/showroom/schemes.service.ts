@@ -5,7 +5,7 @@ import type { AuthenticatedUser } from '../common/types';
 import { SALES_SIDE } from './access';
 import { detectType, type UploadedDoc } from './documents.service';
 import type { ApplyLetterDto } from './dto';
-import { assign, schemeLines, wanted } from './letter.match';
+import { assign, clarify, schemeLines, wanted } from './letter.match';
 import { CODE, type Letter, LetterError, type LetterPage, readLetter } from './letter.reader';
 import { PRICE_COLUMNS, variantKey } from './pricing.columns';
 import type { PriceLine } from './pricing.engine';
@@ -26,7 +26,7 @@ const OURS = new Set<string>(Object.values(CODE));
 /** Schemes that come from a letter, this one or an earlier one. */
 const fromLetter = (l: PriceLine) => l.kind === 'DISCOUNT' && (OURS.has(l.code) || Boolean(l.ends));
 type Picks = Record<string, string>;
-type Placed = { item: PriceListItem; key: string; doubt: boolean; picked: boolean };
+type Placed = { item: PriceListItem; key: string; doubt: boolean; picked: boolean; ask: { reason: string; choices: string[] } | null };
 
 @Injectable()
 export class SchemesService {
@@ -100,11 +100,15 @@ export class SchemesService {
     const picks: Picks = { ...(row.picks as Picks), ...more };
     const found = assign(letter.rows, items.filter((p) => p.modelYear === letter.year), row.kind === 'EV');
     const consumer = new Map(items.filter((p) => p.modelYear === letter.year).map((item, i) => [item.id, found[i]]));
+    const yearCars = items.filter((p) => p.modelYear === letter.year);
     const cars = items.map((item) => {
       const pick = picks[carKey(item)] ?? picks[oldCarKey(item)];
       const picked = pick !== undefined && (pick === '' || letter.rows.some((r) => r.key === pick && r.addsUp));
       const hit = consumer.get(item.id);
-      return { item, key: picked ? pick : (hit?.row?.key ?? ''), doubt: !picked && Boolean(hit?.doubt), picked };
+      const ask = item.modelYear === letter.year ? clarify(letter.rows, item, yearCars, row.kind === 'EV') : null;
+      // A question stays open until someone answers it. The letter is not guessed.
+      if (ask && !picked) return { item, key: '', doubt: false, picked, ask };
+      return { item, key: picked ? pick : (hit?.row?.key ?? ''), doubt: false, picked, ask: picked ? null : ask };
     });
     return { letter, cars, otherYears: all.length - items.length };
   }
@@ -125,7 +129,7 @@ export class SchemesService {
       id: row.id, kind: row.kind, status: row.status, from: letter.from, to: letter.to, region: letter.region, year: letter.year, fileName: row.fileName,
       uploadedAt: row.uploadedAt, uploadedByName: row.uploadedByName, appliedAt: row.appliedAt, appliedByName: row.appliedByName,
       rows: letter.rows.map(({ key, model, cars: words, amounts, max, addsUp, onlyOne }) => ({ key, model, cars: words, amounts, max, addsUp, onlyOne, unknown: wanted(model, words, row.kind === 'EV').unknown.join(', ') })),
-      cars: cars.map(({ item, key, doubt, picked }) => ({ id: item.id, model: item.model, fuel: item.fuel, variant: item.variant, row: key, doubt, picked })),
+      cars: cars.map(({ item, key, doubt, picked, ask }) => ({ id: item.id, model: item.model, fuel: item.fuel, variant: item.variant, modelYear: item.modelYear, row: key, doubt, picked, ask })),
       offers: [...offers.values()], others: [...others.values()], notes: letter.notes, otherYears,
     };
   }
@@ -145,6 +149,8 @@ export class SchemesService {
       }
       const { cars } = await this.place(w.tx, row, more);
       if (cars.length === 0) throw new BadRequestException(`There is no ${kindName(row.kind)} car of ${letter.year} in the price list. Upload the price list first`);
+      const open = cars.filter((c) => c.ask && !c.picked);
+      if (open.length) throw new BadRequestException(`Answer the question for ${open.length === 1 ? open[0].item.variant : `${open.length} cars`} before you use this letter`);
       const keep = new Set(dto.keep);
       await this.write(w.tx, letter, cars, (l) => fromLetter(l) || (row.status !== 'ACTIVE' && l.kind === 'DISCOUNT' && !keep.has(l.code)), true);
       await w.tx.schemeLetter.updateMany({ where: { kind: row.kind, status: 'ACTIVE', id: { not: id } }, data: { status: 'OLD' } });
